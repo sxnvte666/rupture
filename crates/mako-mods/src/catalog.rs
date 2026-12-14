@@ -1200,22 +1200,30 @@ pub const BUILTIN: &[ModInfo] = &[
     },
     ModInfo {
         id: crate::MOTION_BLUR,
-        name: "Motion blur",
-        description: "Blends each frame of the world with the one before it.",
+        name: "Motion Blur v2",
+        description: "Blurs the world along the way the camera moves. The hand and HUD stay sharp.",
         category: Category::Visual,
         new: true,
         hud: None,
-        settings: &[range(
-            "strength",
-            "Strength",
-            "How long the trail of old frames stays.",
-            (
-                crate::motion_blur::MIN_STRENGTH,
-                crate::motion_blur::MAX_STRENGTH,
-                1.0,
+        settings: &[
+            choice(
+                "method",
+                "Method",
+                "Velocity blurs only while the view moves. Classic blends in old frames.",
+                &["Velocity", "Classic"],
             ),
-            crate::motion_blur::DEFAULT_STRENGTH,
-        )],
+            range(
+                "strength",
+                "Strength",
+                "How long the shutter stays open, or how long old frames stay in Classic.",
+                (
+                    crate::motion_blur::MIN_STRENGTH,
+                    crate::motion_blur::MAX_STRENGTH,
+                    1.0,
+                ),
+                crate::motion_blur::DEFAULT_STRENGTH,
+            ),
+        ],
     },
     ModInfo {
         id: crate::PARTICLE_CHANGER,

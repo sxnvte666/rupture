@@ -4046,8 +4046,17 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("mods-glass") {
         renderer.set_region_blur(true);
     }
-    if scene.name == Some("motion-blur") {
-        renderer.set_motion_blur(Some(mako_mods::blend_weight(8.0, 1.0 / 60.0)));
+    let motion_blur = match scene.name {
+        Some("motion-blur") => Some(mako_render::MotionBlurMode::Velocity {
+            scale: mako_mods::velocity_scale(8.0, 1.0 / 60.0),
+        }),
+        Some("motion-blur-classic") => Some(mako_render::MotionBlurMode::Classic {
+            keep: mako_mods::blend_weight(8.0, 1.0 / 60.0),
+        }),
+        _ => None,
+    };
+    if motion_blur.is_some() {
+        renderer.set_motion_blur(motion_blur);
         let mut before = camera;
         before.yaw += 0.12;
         renderer.capture(&before)?;

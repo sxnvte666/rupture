@@ -22,7 +22,7 @@ pub struct Visual {
     pub no_sprint_fov: bool,
     pub no_effects_fov: bool,
     pub glint: GlintStyle,
-    pub motion_blur: Option<f32>,
+    pub motion_blur: Option<(mako_mods::MotionBlurMethod, f32)>,
     pub old: OldAnimations,
     pub fullbright: f32,
     pub hit_particles: HitParticles,
@@ -108,7 +108,7 @@ impl Visual {
         }
         visual.glint = GlintStyle::resolve(config, active(GLINT_COLOR));
         visual.old = OldAnimations::resolve(config, active(OLD_ANIMATIONS));
-        visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
+        visual.motion_blur = mako_mods::motion_blur_settings(config, active(MOTION_BLUR));
         visual.hit_particles = HitParticles::resolve(config, active(PARTICLE_CHANGER));
         visual.menu_blur = MenuBlur::resolve(config, active(MENU_BLUR));
         if active(LOW_FIRE) {

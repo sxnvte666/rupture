@@ -45,7 +45,9 @@ pub use hit_particles::HitParticles;
 pub use keys::{Capture, KeyBind, KeyCapture};
 pub use kill_sounds::{KILL_SOUND_EVENTS, KILL_WINDOW, KillTracker, kill_sound_event};
 pub use menu_blur::MenuBlur;
-pub use motion_blur::{blend_weight, strength as motion_blur_strength};
+pub use motion_blur::{
+    Method as MotionBlurMethod, blend_weight, settings as motion_blur_settings, velocity_scale,
+};
 pub use nick::{
     DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
     name_matches,

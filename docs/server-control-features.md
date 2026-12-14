@@ -45,7 +45,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `nick_hider` | Nick hider | Replaces your own name with a custom text on your screen. Servers never see it. | Off |
 | `nametag` | Nametag | Changes how name tags are drawn: the dark box, a text shadow and the size. Drawing only. | Off |
 | `glint_color` | Glint color | Changes the color and speed of the enchantment glint. | Off |
-| `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
+| `motion_blur` | Motion Blur v2 | Blurs the world along the way the camera moves. The hand and HUD stay sharp. | Off |
 | `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
 | `menu_blur` | Menu blur | Blurs the game behind menus and inventories and sets its colour strength. | Off |
 | `speedometer` | Speedometer | Shows how fast you move. | Off |

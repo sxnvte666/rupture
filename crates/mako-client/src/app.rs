@@ -8515,13 +8515,19 @@ impl App {
         gfx.renderer
             .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
         gfx.renderer.set_fullbright(self.mods.visual.fullbright);
-        gfx.renderer.set_motion_blur(
-            self.mods
-                .visual
-                .motion_blur
-                .filter(|_| self.in_game)
-                .map(|strength| mako_mods::blend_weight(strength, dt)),
-        );
+        gfx.renderer
+            .set_motion_blur(self.mods.visual.motion_blur.filter(|_| self.in_game).map(
+                |(method, strength)| match method {
+                    mako_mods::MotionBlurMethod::Velocity => {
+                        mako_render::MotionBlurMode::Velocity {
+                            scale: mako_mods::velocity_scale(strength, dt),
+                        }
+                    }
+                    mako_mods::MotionBlurMethod::Classic => mako_render::MotionBlurMode::Classic {
+                        keep: mako_mods::blend_weight(strength, dt),
+                    },
+                },
+            ));
         self.particles.set_option(self.game_options.particles as u8);
         self.particles
             .system

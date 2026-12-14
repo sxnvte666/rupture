@@ -49,6 +49,7 @@ pub mod tile_mesh;
 pub mod tiles;
 pub mod ui;
 pub mod v774;
+mod velocity_blur;
 pub mod vertex;
 pub mod visibility;
 pub mod water_overlay;
@@ -71,8 +72,9 @@ pub use entities::{
 };
 pub use frustum::Frustum;
 pub use gpu::{
-    OpenedGpu, Presented, RenderError, RenderTimings, Renderer, Screenshot, backend_candidates,
-    backend_candidates_preferring, gpu_timing_requested, instance_flags, request_gpu_timing,
+    MotionBlurMode, OpenedGpu, Presented, RenderError, RenderTimings, Renderer, Screenshot,
+    backend_candidates, backend_candidates_preferring, gpu_timing_requested, instance_flags,
+    request_gpu_timing,
 };
 pub use gpu_timing::{GpuFrame, GpuTimings, PASSES, SECTIONS, SectionTiming, TimingMode};
 pub use lod::LodStats;

@@ -34,6 +34,16 @@ use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN, Writes};
 use crate::render_scale::{self, ScaledScene};
+use crate::velocity_blur::VelocityBlur;
+
+/// Which motion blur runs, with its per-frame strength.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MotionBlurMode {
+    /// Blends the previous output into this one; `keep` is the share of the old frame.
+    Classic { keep: f32 },
+    /// Blurs along the camera's motion from depth; `scale` is shutter time over frame time.
+    Velocity { scale: f32 },
+}
 
 pub const POST_MOTION_BLUR: u8 = 1;
 pub const POST_PANORAMA: u8 = 2;
@@ -154,8 +164,9 @@ pub struct Renderer {
     blur_look: BlurLook,
     blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
-    motion_weight: Option<f32>,
+    motion_mode: Option<MotionBlurMode>,
     motion_blur: Option<MotionBlur>,
+    velocity_blur: Option<VelocityBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
@@ -986,8 +997,9 @@ impl Renderer {
             blur_look: BlurLook::default(),
             blur_regions: false,
             background_blur: None,
-            motion_weight: None,
+            motion_mode: None,
             motion_blur: None,
+            velocity_blur: None,
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
@@ -1302,8 +1314,8 @@ impl Renderer {
                 .set_gui_region(&self.queue, x, y, image)
     }
 
-    pub fn set_motion_blur(&mut self, weight: Option<f32>) {
-        self.motion_weight = weight;
+    pub fn set_motion_blur(&mut self, mode: Option<MotionBlurMode>) {
+        self.motion_mode = mode;
     }
 
     pub fn set_background_blur(&mut self, enabled: bool) {
@@ -1783,7 +1795,7 @@ impl Renderer {
     /// Which full-screen post passes would run this frame, as `POST_*` bits, for frame recordings.
     pub fn post_parts(&self) -> u8 {
         let mut parts = 0;
-        if self.motion_weight.is_some() {
+        if self.motion_mode.is_some() {
             parts |= POST_MOTION_BLUR;
         }
         if self.panorama_active {
@@ -1814,6 +1826,7 @@ impl Renderer {
     fn rebuild_scene_targets(&mut self) {
         self.scaled = None;
         self.motion_blur = None;
+        self.velocity_blur = None;
         if self.render_scale < render_scale::FULL_PERCENT {
             let size = render_scale::scaled_size(self.size(), self.render_scale);
             let depth = create_depth_view(&self.device, size.0, size.1);
@@ -1870,12 +1883,13 @@ impl Renderer {
             None
         };
         let motion = self
-            .motion_weight
+            .motion_mode
             .filter(|_| blur.is_none() && !self.panorama_active);
+        let size = self.size();
+        let source = self.scaled.as_ref().map(|scaled| &scaled.color);
         match motion {
-            Some(_) => {
-                let size = self.size();
-                let source = self.scaled.as_ref().map(|scaled| &scaled.color);
+            Some(MotionBlurMode::Classic { .. }) => {
+                self.velocity_blur = None;
                 if self.motion_blur.as_ref().is_none_or(|motion| {
                     motion.size() != size || motion.reads_source() != source.is_some()
                 }) {
@@ -1887,12 +1901,35 @@ impl Renderer {
                     ));
                 }
             }
-            None => self.motion_blur = None,
+            Some(MotionBlurMode::Velocity { .. }) => {
+                self.motion_blur = None;
+                if self.velocity_blur.as_ref().is_none_or(|motion| {
+                    motion.size() != size || motion.reads_source() != source.is_some()
+                }) {
+                    let depth = self
+                        .scaled
+                        .as_ref()
+                        .map_or(&self.depth_view, |scaled| &scaled.depth);
+                    self.velocity_blur = Some(VelocityBlur::new(
+                        &self.device,
+                        self.config.format,
+                        size,
+                        source,
+                        depth,
+                    ));
+                }
+            }
+            None => {
+                self.motion_blur = None;
+                self.velocity_blur = None;
+            }
         }
-        let scene_view = match (&self.motion_blur, blur) {
-            (Some(motion), _) => motion.scene.as_ref().unwrap_or(view),
-            (None, Some(blur)) => &blur.scene,
-            (None, None) => view,
+        let velocity = matches!(motion, Some(MotionBlurMode::Velocity { .. }));
+        let scene_view = match (&self.motion_blur, &self.velocity_blur, blur) {
+            (Some(motion), _, _) => motion.scene.as_ref().unwrap_or(view),
+            (None, Some(motion), _) => motion.scene.as_ref().unwrap_or(view),
+            (None, None, Some(blur)) => &blur.scene,
+            (None, None, None) => view,
         };
         let scaled = self.scaled.as_ref();
         let scene_size = scaled.map_or((self.config.width, self.config.height), ScaledScene::size);
@@ -2146,7 +2183,8 @@ impl Renderer {
                     view: world_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
-                        store: if split {
+                        // The velocity blur reads the finished depth.
+                        store: if split || velocity {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -2191,7 +2229,11 @@ impl Renderer {
                         view: world_depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
+                            store: if velocity {
+                                wgpu::StoreOp::Store
+                            } else {
+                                wgpu::StoreOp::Discard
+                            },
                         }),
                         stencil_ops: None,
                     }),
@@ -2256,6 +2298,24 @@ impl Renderer {
         if merge_overlay {
             return encoder;
         }
+        // The velocity blur writes the full-size output before the hand, so the hand and
+        // overlays are drawn there unblurred, against the full-size depth buffer.
+        let (hand_view, hand_depth) = match (&self.velocity_blur, motion) {
+            (Some(motion), Some(MotionBlurMode::Velocity { scale })) => {
+                motion.draw(
+                    &mut encoder,
+                    &self.queue,
+                    view,
+                    camera,
+                    bob,
+                    (aspect, far),
+                    scale,
+                );
+                timer.mark_encoder(&mut encoder, Section::Post);
+                (view, &self.depth_view)
+            }
+            _ => (world_view, world_depth),
+        };
         if self.entity_renderer.has_hand()
             || self.entities_v774_renderer.has_hand()
             || self.water_overlay.is_active()
@@ -2264,7 +2324,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: world_view,
+                    view: hand_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2273,7 +2333,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: world_depth,
+                    view: hand_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -2291,19 +2351,24 @@ impl Renderer {
             self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);
         }
-        let motion_reads_scaled = motion.is_some()
-            && self
-                .motion_blur
+        let motion_reads_scaled = self
+            .motion_blur
+            .as_ref()
+            .is_some_and(MotionBlur::reads_source)
+            || self
+                .velocity_blur
                 .as_ref()
-                .is_some_and(MotionBlur::reads_source);
+                .is_some_and(VelocityBlur::reads_source);
         if let Some(scaled) = scaled
             && !motion_reads_scaled
         {
             scaled.draw(&mut encoder, scene_view);
         }
         let post = motion.is_some() || self.panorama_active || blur.is_some() || scaled.is_some();
-        if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
-            motion.draw(&mut encoder, &self.queue, view, weight);
+        if let (Some(motion), Some(MotionBlurMode::Classic { keep })) =
+            (&mut self.motion_blur, motion)
+        {
+            motion.draw(&mut encoder, &self.queue, view, keep);
         }
         if self.panorama_active {
             self.panorama.draw(
