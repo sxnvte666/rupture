@@ -7,11 +7,11 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub const NOTICE: [&str; 7] = [
     "Safe mode",
-    "Mako crashed twice in a row.",
+    "Rupture crashed twice in a row.",
     "All mods are turned off.",
     "Graphics are back to default.",
     "Nothing was deleted.",
-    "To turn them back on, open Mako",
+    "To turn them back on, open Rupture",
     "Launcher and press Turn them back on.",
 ];
 

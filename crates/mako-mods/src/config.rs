@@ -20,7 +20,7 @@ fn clean_nick(text: &str) -> String {
 }
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
-pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
+pub const DEFAULT_ACCENT: u32 = 0xb3121f;
 const VERSION: u64 = 1;
 /// Element ids of Peakstone mods in the HUD editor start with this, followed by the mod id.
 pub const PEAKSTONE_PREFIX: &str = "peakstone:";
@@ -172,7 +172,7 @@ impl MenuTheme {
 
     pub const fn wallpaper(self) -> &'static str {
         match self {
-            Self::Default => "graphite",
+            Self::Default => "rupture",
             Self::Sakura => "sakura",
             Self::Autumn => "autumn",
             Self::Winter => "winter",
@@ -182,8 +182,8 @@ impl MenuTheme {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonStyle {
-    #[default]
     Vanilla,
+    #[default]
     Modern,
 }
 
@@ -198,11 +198,12 @@ impl ButtonStyle {
     }
 }
 
-pub const WALLPAPERS: [(&str, &str); 4] = [
+pub const WALLPAPERS: [(&str, &str); 5] = [
     ("graphite", "Graphite"),
     ("sakura", "Sakura"),
     ("autumn", "Autumn"),
     ("winter", "Winter"),
+    ("rupture", "Rupture"),
 ];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1013,7 +1014,7 @@ mod tests {
     fn wallpapers_follow_the_theme_and_map_to_indices() {
         assert_eq!(
             Wallpaper::Theme.picture(MenuTheme::Default),
-            Some("graphite")
+            Some("rupture")
         );
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Autumn), Some("autumn"));
@@ -1024,10 +1025,10 @@ mod tests {
         assert_eq!(graphite.label(), "Graphite");
         assert_eq!(
             Wallpaper::from_index(Wallpaper::COUNT - 1),
-            Wallpaper::Picture(3)
+            Wallpaper::Picture(4)
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Picture(3).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::Picture(4).index(), Wallpaper::COUNT - 1);
         for removed in ["aurora", "obsidian", "moonless-coast"] {
             let text = format!("{{\"wallpaper\": \"{removed}\"}}");
             let config = ModConfig::from_json(&text).unwrap();
@@ -1111,21 +1112,21 @@ mod tests {
     }
 
     #[test]
-    fn button_style_defaults_to_vanilla_and_rejects_unknown_names() {
-        assert_eq!(ModConfig::default().button_style, ButtonStyle::Vanilla);
-        let modern = ModConfig::from_json("{\"button_style\": \"Modern\"}").unwrap();
-        assert_eq!(modern.button_style, ButtonStyle::Modern);
+    fn button_style_defaults_to_modern_and_rejects_unknown_names() {
+        assert_eq!(ModConfig::default().button_style, ButtonStyle::Modern);
+        let vanilla = ModConfig::from_json("{\"button_style\": \"Vanilla\"}").unwrap();
+        assert_eq!(vanilla.button_style, ButtonStyle::Vanilla);
         for text in [
             "{\"button_style\": \"Glass\"}",
             "{\"button_style\": 3}",
             "{}",
         ] {
             let config = ModConfig::from_json(text).unwrap();
-            assert_eq!(config.button_style, ButtonStyle::Vanilla, "{text}");
+            assert_eq!(config.button_style, ButtonStyle::Modern, "{text}");
         }
-        let text = modern.to_json();
-        assert!(text.contains("\"button_style\": \"Modern\""));
-        assert_eq!(ModConfig::from_json(&text).unwrap(), modern);
+        let text = vanilla.to_json();
+        assert!(text.contains("\"button_style\": \"Vanilla\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), vanilla);
     }
 
     #[test]

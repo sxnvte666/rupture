@@ -4,9 +4,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mako_assets::{Image, MAX_TEXTURE_BYTES, player_cape, player_skin};
+use mako_assets::{Image, MAX_TEXTURE_BYTES, optifine_cape, player_cape, player_skin};
 use mako_auth::{Auth, Endpoints, texture_hash};
-use mako_protocol::play::players::parse_textures;
+use mako_protocol::play::players::{parse_textures, valid_player_name};
 use mako_render::{Renderer, SKIN_SLOTS};
 use mako_world::{SkinModel, SkinTextures, SkullOwner};
 use rustc_hash::FxHashMap;
@@ -20,11 +20,15 @@ const MAX_SKULL_NAMES: usize = 1024;
 const SKULL_LOOKUP_INTERVAL: Duration = Duration::from_secs(1);
 const SKULL_PROFILE_TTL: Duration = Duration::from_secs(1800);
 const MISSING_SKULL_PROFILE_TTL: Duration = Duration::from_secs(60);
+/// Players change their OptiFine cape, so a cached one is fetched again after a day.
+const OPTIFINE_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Skin,
     Cape,
+    /// Keyed by player name instead of a texture hash.
+    OptiFineCape,
 }
 
 type Key = (Kind, String);
@@ -55,7 +59,7 @@ pub struct Look {
 }
 
 #[derive(Debug, Default)]
-struct States([FxHashMap<String, State>; 2]);
+struct States([FxHashMap<String, State>; 3]);
 
 impl States {
     fn get(&self, kind: Kind, hash: &str) -> Option<&State> {
@@ -231,6 +235,7 @@ fn decode(kind: Kind, bytes: &[u8]) -> Option<Image> {
     let image = match kind {
         Kind::Skin => player_skin(bytes),
         Kind::Cape => player_cape(bytes),
+        Kind::OptiFineCape => optifine_cape(bytes),
     };
     image.ok()
 }
@@ -258,6 +263,9 @@ fn write_cached(path: &Path, bytes: &[u8]) {
 
 fn load(auth: Option<&Auth>, cache: Option<&Path>, job: &Job) -> Option<Image> {
     let (kind, hash) = (&job.key.0, &job.key.1);
+    if *kind == Kind::OptiFineCape {
+        return load_optifine(auth, cache, hash);
+    }
     let path = cache.map(|dir| dir.join("skins").join(format!("{hash}.png")));
     if let Some(path) = &path
         && let Some(bytes) = read_cached(path)
@@ -279,6 +287,50 @@ fn load(auth: Option<&Auth>, cache: Option<&Path>, job: &Job) -> Option<Image> {
         write_cached(path, &bytes);
     }
     Some(image)
+}
+
+fn load_optifine(auth: Option<&Auth>, cache: Option<&Path>, name: &str) -> Option<Image> {
+    let path = cache.map(|dir| {
+        dir.join("skins")
+            .join("optifine")
+            .join(format!("{name}.png"))
+    });
+    let cached = path.as_deref().and_then(|path| {
+        let age = path
+            .metadata()
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .unwrap_or_default();
+        Some((read_cached(path)?, age < OPTIFINE_REFRESH))
+    });
+    if let Some((bytes, true)) = &cached
+        && let Some(image) = decode(Kind::OptiFineCape, bytes)
+    {
+        return Some(image);
+    }
+    match auth.map(|auth| auth.fetch_optifine_cape(name)) {
+        Some(Ok(Some(bytes))) => {
+            let image = decode(Kind::OptiFineCape, &bytes)?;
+            if let Some(path) = &path {
+                write_cached(path, &bytes);
+            }
+            Some(image)
+        }
+        Some(Ok(None)) => {
+            if let Some(path) = &path {
+                let _ = std::fs::remove_file(path);
+            }
+            None
+        }
+        offline => {
+            if let Some(Err(error)) = offline {
+                log::debug!("cannot download the OptiFine cape of {name}: {error}");
+            }
+            cached.and_then(|(bytes, _)| decode(Kind::OptiFineCape, &bytes))
+        }
+    }
 }
 
 fn spawn_workers(cache: Option<PathBuf>, done: &Sender<Done>) -> Option<Sender<Job>> {
@@ -341,7 +393,18 @@ impl Skins {
     }
 
     pub fn texture(&self, kind: Kind, url: &str) -> Option<u16> {
-        let hash = texture_hash(url)?;
+        self.request(kind, texture_hash(url)?, url)
+    }
+
+    /// The player's OptiFine cape, downloaded in the background like any texture.
+    pub fn optifine_cape(&self, name: &str) -> Option<u16> {
+        if !valid_player_name(name) {
+            return None;
+        }
+        self.request(Kind::OptiFineCape, name, "")
+    }
+
+    fn request(&self, kind: Kind, hash: &str, url: &str) -> Option<u16> {
         let inner = &mut *self.inner.lock().ok()?;
         let frame = inner.frame;
         match inner.states.get(kind, hash) {
@@ -386,35 +449,6 @@ impl Skins {
                     fetch_skull_profile,
                 )?;
                 self.texture(Kind::Skin, &url)
-            }
-        }
-    }
-
-    pub fn embedded_cape(&self, name: &str, png: &[u8]) -> Option<u16> {
-        let inner = &mut *self.inner.lock().ok()?;
-        let frame = inner.frame;
-        match inner.states.get(Kind::Cape, name) {
-            Some(State::Ready(slot)) => {
-                let slot = *slot;
-                if let Some(Some((_, used))) = inner.slots.get_mut(usize::from(slot)) {
-                    *used = frame;
-                }
-                Some(slot)
-            }
-            Some(_) => None,
-            None => {
-                let key = (Kind::Cape, name.to_string());
-                match player_cape(png) {
-                    Ok(image) => {
-                        inner.decoded.push(key.clone());
-                        inner.states.insert(key, State::Decoded(image));
-                    }
-                    Err(error) => {
-                        log::warn!("cannot read the cape {name}: {error}");
-                        inner.states.insert(key, State::Missing);
-                    }
-                }
-                None
             }
         }
     }
@@ -790,6 +824,30 @@ mod tests {
         std::fs::write(&path, b"broken").unwrap();
         assert_eq!(load(None, Some(&dir), &job), None);
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optifine_capes_come_from_the_cache_and_a_stale_one_still_shows_offline() {
+        let dir = std::env::temp_dir().join(format!("mako-optifine-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let art = Image {
+            width: 46,
+            height: 22,
+            rgba: vec![200; 46 * 22 * 4],
+        };
+        let path = dir.join("skins").join("optifine").join("Notch.png");
+        write_cached(&path, &mako_assets::encode_png(&art).unwrap());
+        let job = Job {
+            key: (Kind::OptiFineCape, "Notch".into()),
+            url: String::new(),
+        };
+        let fresh = load(None, Some(&dir), &job).unwrap();
+        assert_eq!((fresh.width, fresh.height), (64, 32));
+        let old = std::time::SystemTime::now() - OPTIFINE_REFRESH * 2;
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        assert_eq!(load(None, Some(&dir), &job), Some(fresh));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

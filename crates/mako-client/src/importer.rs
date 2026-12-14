@@ -114,13 +114,13 @@ pub fn group_name(group: Group) -> &'static str {
 
 pub fn reason_text(reason: Reason) -> &'static str {
     match reason {
-        Reason::NoMakoMod => "No Mako mod yet",
-        Reason::NoEquivalent => "Mako has no matching setting",
-        Reason::NotAllowed => "Not allowed in Mako",
+        Reason::NoMakoMod => "No Rupture mod yet",
+        Reason::NoEquivalent => "Rupture has no matching setting",
+        Reason::NotAllowed => "Not allowed in Rupture",
         Reason::NeedsCheck(_) => "Needs a check before we can import it",
         Reason::KeyCodesUnknown => "The key could not be read",
         Reason::KeyBindsSkipped => "Keybinds from this client are not imported yet",
-        Reason::ReservedKey => "That key is used by Mako",
+        Reason::ReservedKey => "That key is used by Rupture",
         Reason::NotSupportedYet => "Not supported yet",
         Reason::TooLarge => "The file is too large",
         Reason::Unreadable => "The file could not be read",
@@ -627,7 +627,7 @@ impl Importer {
         config: &ModConfig,
     ) {
         let Some(dir) = self.dir.clone() else {
-            self.status = Status::Failed("Could not find the Mako settings folder.".into());
+            self.status = Status::Failed("Could not find the Rupture settings folder.".into());
             return;
         };
         plan.select_only(ids);

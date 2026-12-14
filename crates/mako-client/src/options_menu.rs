@@ -16,7 +16,7 @@ const RED: u32 = 0xff5555;
 const YELLOW: u32 = 0xffff55;
 const VIDEO_ROW: f32 = 25.0;
 const KEY_ROW: f32 = 20.0;
-const RESERVED_HINT: &str = "RSHIFT is reserved for Mako";
+const RESERVED_HINT: &str = "RSHIFT is reserved for Rupture";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {

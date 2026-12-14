@@ -10,7 +10,7 @@ use crate::app::block_outline;
 use crate::block_properties::{Property, properties};
 use crate::hud::HudInfo;
 
-pub const VERSION: &str = "Minecraft 1.8.9 (Mako Client)";
+pub const VERSION: &str = "Minecraft 1.8.9 (Rupture)";
 pub const MEGABYTE: u64 = 1024 * 1024;
 #[cfg(target_os = "linux")]
 const PAGE_BYTES: u64 = 4096;

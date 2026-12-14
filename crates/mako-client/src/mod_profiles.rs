@@ -442,7 +442,7 @@ pub enum CodeError {
 impl fmt::Display for CodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotACode => f.write_str("The clipboard holds no Mako profile code."),
+            Self::NotACode => f.write_str("The clipboard holds no Rupture profile code."),
             Self::Broken => f.write_str("This profile code is damaged or too large."),
         }
     }

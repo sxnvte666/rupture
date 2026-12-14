@@ -17,8 +17,6 @@ use winit::keyboard::KeyCode;
 
 use crate::chat::{self, Span, Translations};
 use crate::chat_view::{draw_tooltip, draw_tooltip_above};
-use crate::coin_pill;
-use crate::coins;
 use crate::favicon;
 use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
@@ -71,9 +69,8 @@ const ACCOUNT_HEAD: f32 = 16.0;
 const CROSS: i32 = 7;
 const YES_NO_W: f32 = 150.0;
 const YELLOW: u32 = 0xffff55;
-const COIN_TOAST_FOR: Duration = Duration::from_secs(5);
 const PROFILE_GAP: f32 = 6.0;
-const MAIN_RADIUS: f32 = 5.0;
+const MAIN_RADIUS: f32 = 8.0;
 const BAR_MARGIN: f32 = 12.0;
 const LOGO_SIZE: f32 = 26.0;
 const LOGO_GAP: f32 = 16.0;
@@ -81,9 +78,8 @@ const LABEL_SIZE: f32 = 8.0;
 const NOTE_SIZE: f32 = 5.5;
 const TIP_SIZE: f32 = 6.0;
 const DANGER: u32 = 0xe5484d;
-const BAR: [(&str, Action); 4] = [
+const BAR: [(&str, Action); 3] = [
     ("Mods", Action::Mods),
-    ("Locker", Action::Locker),
     ("Options", Action::Options),
     ("Quit Game", Action::Quit),
 ];
@@ -98,11 +94,11 @@ struct TitleMetrics {
 }
 
 const MODERN_METRICS: TitleMetrics = TitleMetrics {
-    width: 230.0,
-    height: 26.0,
-    gap: 6.0,
-    icon: 24.0,
-    icon_gap: 8.0,
+    width: 150.0,
+    height: 20.0,
+    gap: 5.0,
+    icon: 18.0,
+    icon_gap: 4.0,
 };
 
 const VANILLA_METRICS: TitleMetrics = TitleMetrics {
@@ -307,10 +303,8 @@ pub enum MenuEvent {
     Quit,
     CancelConnect,
     Options,
-    Store,
     Themes,
     Mods,
-    Locker,
     Import,
     ImportLater,
     Accounts,
@@ -354,7 +348,6 @@ pub struct Menu {
     icons_dirty: bool,
     default_icon: Option<u16>,
     import_offer: Option<String>,
-    coin_toast: Option<(String, Instant)>,
     safe_mode_notice: bool,
     accounts_available: bool,
     button_style: ButtonStyle,
@@ -452,10 +445,8 @@ enum Action {
     Singleplayer,
     Multiplayer,
     Options,
-    Store,
     Themes,
     Mods,
-    Locker,
     Quit,
     Join,
     Direct,
@@ -586,7 +577,6 @@ impl Menu {
             icons_dirty: true,
             default_icon: None,
             import_offer: None,
-            coin_toast: None,
             safe_mode_notice: false,
             accounts_available: false,
             button_style: ButtonStyle::default(),
@@ -1061,7 +1051,6 @@ impl Menu {
                 let width = layout.width;
                 let left = cx - width / 2.0;
                 let metrics = self.metrics();
-                let half = (width - metrics.gap) / 2.0;
                 let row = |i: f32| layout.buttons_top + i * (metrics.height + metrics.gap);
                 let big = |x: f32, y: f32, width: f32, label: &'static str, id| Item {
                     rect: Rect::new(x, y, width, metrics.height),
@@ -1072,14 +1061,7 @@ impl Menu {
                 let mut items = vec![
                     big(left, row(0.0), width, "Singleplayer", Action::Singleplayer),
                     big(left, row(1.0), width, "Multiplayer", Action::Multiplayer),
-                    big(left, row(2.0), half, "Store", Action::Store),
-                    big(
-                        left + width - half,
-                        row(2.0),
-                        half,
-                        "Themes",
-                        Action::Themes,
-                    ),
+                    big(left, row(2.0), width, "Themes", Action::Themes),
                 ];
                 let bar_w =
                     BAR.len() as f32 * metrics.icon + (BAR.len() - 1) as f32 * metrics.icon_gap;
@@ -1580,10 +1562,8 @@ impl Menu {
             (Action::Singleplayer, _) => self.open_worlds(),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
-            (Action::Store, _) => return Some(MenuEvent::Store),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
             (Action::Mods, _) => return Some(MenuEvent::Mods),
-            (Action::Locker, _) => return Some(MenuEvent::Locker),
             (Action::ImportNow, _) => {
                 self.import_offer = None;
                 return Some(MenuEvent::Import);
@@ -2067,38 +2047,9 @@ impl Menu {
         }
         let elapsed = now.saturating_duration_since(self.started_at).as_millis();
         let blink = (elapsed / 300).is_multiple_of(2);
-        if title && let Some(text) = coins::take_toast() {
-            self.coin_toast = Some((text, now));
-        }
-        if self
-            .coin_toast
-            .as_ref()
-            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= COIN_TOAST_FOR)
-        {
-            self.coin_toast = None;
-        }
         match &self.page {
             Page::Title => {
                 let layout = self.title_layout(size);
-                if let Some(balance) = coins::balance() {
-                    let text = coins::label(balance);
-                    let right = if self.accounts_available {
-                        profile_chip::rect(w, self.profile_top(), &self.username).x - coin_pill::GAP
-                    } else {
-                        w - coin_pill::GAP
-                    };
-                    let top = self.profile_top();
-                    let pill = coin_pill::rect(right, top, font.width(&text));
-                    coin_pill::draw(ui, font, pill, &text);
-                    if let Some((toast, _)) = &self.coin_toast {
-                        let rect = coin_pill::toast_rect(
-                            pill.x + pill.w,
-                            top + coin_pill::HEIGHT + 4.0,
-                            font.width(toast),
-                        );
-                        coin_pill::draw_toast(ui, font, rect, toast);
-                    }
-                }
                 if layout.logo_size > 0.0 {
                     let mut logo = layout.logo_size;
                     let (width, _) = crate::brand::lockup_size(ui, logo, true);
@@ -2111,6 +2062,18 @@ impl Menu {
                     let shadow = crate::brand::Colors::flat(mako_render::rgba(0, 0.55));
                     crate::brand::lockup(ui, (x + 1.0, y + 1.0), logo, true, shadow);
                     crate::brand::lockup(ui, (x, y), logo, true, palette.brand);
+                    let kicker = "MINECRAFT 1.8.9";
+                    let kicker_w = ui.text_width(kicker, NOTE_SIZE, Weight::SemiBold);
+                    let kicker_y = layout.logo_top + full + 3.0;
+                    let red = mako_render::rgb(0xeb4552);
+                    ui.text(
+                        (w - kicker_w) / 2.0,
+                        kicker_y,
+                        kicker,
+                        NOTE_SIZE,
+                        Weight::SemiBold,
+                        red,
+                    );
                 }
                 if let Some(offer) = &self.import_offer {
                     let (import_x, _) = Self::offer_buttons_x(w);
@@ -2137,8 +2100,8 @@ impl Menu {
                     }
                 }
                 let note_y = h - 3.0 - ui.line_height(NOTE_SIZE);
-                let grey = mako_render::rgba(WHITE, 0.55);
-                let version = "Mako Client 1.8.9";
+                let grey = mako_render::rgb(0xa59491);
+                let version = "Rupture 1.8.9";
                 ui.text(6.0, note_y, version, NOTE_SIZE, Weight::Regular, grey);
                 let note = "Not affiliated with Mojang or Microsoft";
                 let width = ui.text_width(note, NOTE_SIZE, Weight::Regular);
@@ -2330,7 +2293,7 @@ impl Menu {
                             }
                             AddStage::Browser => {
                                 line(ui, "Finish sign-in in your browser...", WHITE);
-                                line(ui, "Mako Launcher opened the Microsoft page.", GRAY);
+                                line(ui, "Rupture Launcher opened the Microsoft page.", GRAY);
                             }
                             AddStage::Code {
                                 user_code,
@@ -2376,7 +2339,7 @@ impl Menu {
                         });
                         let (text, color) = match status {
                             AccountStatus::Loading => (
-                                Cow::Borrowed("Asking Mako Launcher for your accounts..."),
+                                Cow::Borrowed("Asking Rupture Launcher for your accounts..."),
                                 GRAY,
                             ),
                             AccountStatus::Ready if hint => (
@@ -2443,7 +2406,30 @@ impl Menu {
         }
         let mut tip = None;
         let vanilla = self.button_style == ButtonStyle::Vanilla;
-        for item in self.items(size) {
+        let items = self.items(size);
+        if title && !vanilla {
+            let bar = items
+                .iter()
+                .filter(|item| bar_glyph(item.id).is_some())
+                .map(|item| item.rect)
+                .reduce(|a, b| {
+                    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                    let right = (a.x + a.w).max(b.x + b.w);
+                    let bottom = (a.y + a.h).max(b.y + b.h);
+                    Rect::new(x, y, right - x, bottom - y)
+                });
+            if let Some(bar) = bar {
+                let pad = 3.0;
+                let pill = Rect::new(
+                    bar.x - pad,
+                    bar.y - pad,
+                    bar.w + 2.0 * pad,
+                    bar.h + 2.0 * pad,
+                );
+                glass(ui, pill, false);
+            }
+        }
+        for item in items {
             let hover = item.rect.contains(self.cursor);
             if title && item.id == Action::Accounts {
                 profile_chip::draw(ui, font, item.rect, &self.profile, self.cursor);
@@ -2459,7 +2445,8 @@ impl Menu {
             } else if title && vanilla && main_glyph(item.id).is_some() {
                 widgets::button(ui, font, item.rect, &item.label, item.enabled, self.cursor);
             } else if title && let Some(glyph) = main_glyph(item.id) {
-                main_button(ui, item.rect, glyph, &item.label, hover);
+                let primary = item.id == Action::Singleplayer;
+                main_button(ui, item.rect, glyph, &item.label, hover, primary);
             } else if title && let Some(glyph) = bar_glyph(item.id) {
                 bar_button(ui, item.rect, glyph, hover, item.id == Action::Quit);
                 if hover {
@@ -2484,11 +2471,6 @@ impl Menu {
                     }
                     _ => {}
                 }
-            }
-            if title && item.id == Action::Store {
-                let alpha = if hover { 1.0 } else { 0.8 };
-                let Rect { x, y, w, h } = item.rect;
-                ui.stroke(x, y, w, h, rgba(coin_pill::GOLD, alpha), 2.0, 1.0);
             }
         }
         if let Some((rect, label)) = tip {
@@ -2744,7 +2726,6 @@ fn main_glyph(id: Action) -> Option<Glyph> {
     match id {
         Action::Singleplayer => Some(Glyph::Person),
         Action::Multiplayer => Some(Glyph::People),
-        Action::Store => Some(Glyph::Cart),
         Action::Themes => Some(Glyph::Palette),
         _ => None,
     }
@@ -2753,7 +2734,6 @@ fn main_glyph(id: Action) -> Option<Glyph> {
 fn bar_glyph(id: Action) -> Option<Glyph> {
     match id {
         Action::Mods => Some(Glyph::All),
-        Action::Locker => Some(Glyph::Locker),
         Action::Options => Some(Glyph::Gear),
         Action::Quit => Some(Glyph::Power),
         _ => None,
@@ -2762,16 +2742,26 @@ fn bar_glyph(id: Action) -> Option<Glyph> {
 
 fn glass(ui: &mut Ui, rect: Rect, hover: bool) {
     let (fill, edge) = if hover {
-        (rgba(0x262a33, 0.82), rgba(WHITE, 0.42))
+        (rgba(0x1c1013, 0.86), rgba(0xeb4552, 0.55))
     } else {
-        (rgba(0x0b0d11, 0.66), rgba(WHITE, 0.14))
+        (rgba(0x0a0506, 0.66), rgba(0xffc8c8, 0.15))
     };
     ui.rect(rect.x, rect.y, rect.w, rect.h, fill, MAIN_RADIUS);
     ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, MAIN_RADIUS, 0.8);
 }
 
-fn main_button(ui: &mut Ui, rect: Rect, glyph: Glyph, label: &str, hover: bool) {
-    glass(ui, rect, hover);
+fn main_button(ui: &mut Ui, rect: Rect, glyph: Glyph, label: &str, hover: bool, primary: bool) {
+    if primary {
+        let (top, bottom) = if hover {
+            (0xe0283a, 0x8f0f1b)
+        } else {
+            (0xd01825, 0x7a0b14)
+        };
+        let rect_tuple = (rect.x, rect.y, rect.w, rect.h);
+        ui.gradient_rect(rect_tuple, (rgb(top), rgb(bottom)), MAIN_RADIUS);
+    } else {
+        glass(ui, rect, hover);
+    }
     let color = rgba(WHITE, if hover { 1.0 } else { 0.9 });
     let icon = LABEL_SIZE * 0.7;
     let gap = 7.0;
@@ -2800,12 +2790,13 @@ fn bar_button(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool, danger: bool) 
             rgba(DANGER, 0.85),
             MAIN_RADIUS,
         );
-    } else {
-        glass(ui, rect, hover);
+    } else if hover {
+        let fill = rgba(0xffc8c8, 0.1);
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, MAIN_RADIUS);
     }
     let color = rgba(WHITE, if hover { 1.0 } else { 0.85 });
     let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-    glyph_icon(ui, glyph, center, rect.w * 0.25, color);
+    glyph_icon(ui, glyph, center, rect.w * 0.3, color);
 }
 
 fn vanilla_bar_icon(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool) {
@@ -2821,8 +2812,8 @@ fn bar_tooltip(ui: &mut Ui, rect: Rect, label: &str) {
     let (tw, th) = (text_w + 10.0, line + 4.0);
     let x = (rect.x + (rect.w - tw) / 2.0).clamp(2.0, (w - tw - 2.0).max(2.0));
     let y = rect.y - th - 5.0;
-    ui.rect(x, y, tw, th, rgba(0x08090c, 0.92), 4.0);
-    ui.stroke(x, y, tw, th, rgba(WHITE, 0.18), 4.0, 0.7);
+    ui.rect(x, y, tw, th, rgba(0x130a0c, 0.94), 4.0);
+    ui.stroke(x, y, tw, th, rgba(0xffc8c8, 0.18), 4.0, 0.7);
     ui.text(
         x + 5.0,
         y + 2.0,
@@ -3498,19 +3489,19 @@ mod tests {
     }
 
     #[test]
-    fn title_buttons_are_vanilla_sized_by_default_and_bigger_in_the_modern_style() {
+    fn title_buttons_are_modern_sized_by_default_and_smaller_in_the_vanilla_style() {
         let size = (427.0, 240.0);
         let mut m = menu();
-        assert_eq!(m.button_style, ButtonStyle::Vanilla);
+        assert_eq!(m.button_style, ButtonStyle::Modern);
+        let sing = m.items(size).remove(0).rect;
+        assert_eq!((sing.w, sing.h), (150.0, 20.0));
+        m.set_button_style(ButtonStyle::Vanilla);
         let sing = m.items(size).remove(0).rect;
         assert_eq!((sing.w, sing.h), (200.0, BUTTON_H));
-        m.set_button_style(ButtonStyle::Modern);
-        let sing = m.items(size).remove(0).rect;
-        assert_eq!((sing.w, sing.h), (230.0, 26.0));
     }
 
     #[test]
-    fn title_has_big_buttons_a_store_and_themes_row_and_a_bottom_icon_bar() {
+    fn title_has_big_buttons_a_themes_row_and_a_bottom_icon_bar() {
         let lang = Arc::new(Translations::default());
         for size in [
             (320.0, 184.0),
@@ -3530,14 +3521,12 @@ mod tests {
                 let items = m.items(size);
                 let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
                 assert_eq!(
-                    labels[..8],
+                    labels[..6],
                     [
                         "Singleplayer",
                         "Multiplayer",
-                        "Store",
                         "Themes",
                         "Mods",
-                        "Locker",
                         "Options",
                         "Quit Game"
                     ]
@@ -3545,18 +3534,16 @@ mod tests {
                 let r: Vec<Rect> = items.iter().map(|i| i.rect).collect();
                 let metrics = m.metrics();
                 assert_eq!(r[1].y - r[0].y, metrics.height + metrics.gap);
-                assert_eq!(r[2].y, r[3].y);
-                assert_eq!(r[2].x, r[0].x);
-                assert_eq!(r[3].x + r[3].w, r[0].x + r[0].w);
-                assert!(r[2].x + r[2].w < r[3].x);
+                assert_eq!(r[2].y - r[1].y, metrics.height + metrics.gap);
+                assert_eq!((r[2].x, r[2].w), (r[0].x, r[0].w));
                 assert_eq!((r[0].x + r[0].w / 2.0 - size.0 / 2.0).abs().floor(), 0.0);
-                for icon in &r[4..8] {
-                    assert_eq!(icon.y, r[4].y);
+                for icon in &r[3..6] {
+                    assert_eq!(icon.y, r[3].y);
                     assert_eq!(icon.w, icon.h);
                     assert!(icon.y + icon.h <= size.1 - 8.0);
-                    assert!(icon.y >= r[3].y + r[3].h);
+                    assert!(icon.y >= r[2].y + r[2].h);
                 }
-                let middle = (r[4].x + r[7].x + r[7].w) / 2.0;
+                let middle = (r[3].x + r[5].x + r[5].w) / 2.0;
                 assert!((middle - size.0 / 2.0).abs() <= 1.0);
                 for (i, a) in r.iter().enumerate() {
                     assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size.0, "{size:?}");
@@ -3573,10 +3560,8 @@ mod tests {
         let size = (427.0, 240.0);
         let mut m = menu();
         for (label, event) in [
-            ("Store", MenuEvent::Store),
             ("Themes", MenuEvent::Themes),
             ("Mods", MenuEvent::Mods),
-            ("Locker", MenuEvent::Locker),
             ("Options", MenuEvent::Options),
             ("Quit Game", MenuEvent::Quit),
         ] {

@@ -511,7 +511,7 @@ impl Game {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title(format!("Mako Client {VERSION_ID} - {}", self.target_name))
+                        .with_title(format!("Rupture {VERSION_ID} - {}", self.target_name))
                         .with_inner_size(PhysicalSize::new(1280, 720)),
                 )
                 .context("cannot create window")?,

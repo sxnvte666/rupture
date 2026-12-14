@@ -2,13 +2,12 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 use mako_mods::Placement;
-use mako_render::badge::{BADGE_ADVANCE, BADGE_RUNS};
 use mako_render::{Ui, rgb, rgba};
 use mako_world::scoreboard::{
     ObjectiveKind, ObjectiveMode, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard,
 };
 use mako_world::{PlayerInfo, PlayerList, SkinModel};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::chat::{self, Format, Span};
 use crate::font::{BitmapFont, LINE};
@@ -286,7 +285,6 @@ impl Sidebar {
 #[derive(Debug, Clone, PartialEq)]
 struct TabEntry {
     name: Vec<Span>,
-    badge: bool,
     spectator: bool,
     ping: i32,
     score: i32,
@@ -306,7 +304,6 @@ pub struct TabList {
     max_score: f32,
     header: Vec<Vec<Span>>,
     footer: Vec<Vec<Span>>,
-    badges: FxHashSet<u128>,
 }
 
 fn compare(board: &Scoreboard, a: &PlayerInfo, b: &PlayerInfo) -> Ordering {
@@ -364,37 +361,7 @@ pub fn columns(count: usize) -> (usize, usize) {
     (cols, rows)
 }
 
-pub fn draw_badge(ui: &mut Ui, x: f32, y: f32, alpha: f32) {
-    draw_badge_scaled(ui, (x, y), 1.0, alpha);
-}
-
-pub fn draw_badge_scaled(ui: &mut Ui, (x, y): (f32, f32), scale: f32, alpha: f32) {
-    for (shift, shade) in [(1.0, 0.25), (0.0, 1.0)] {
-        for run in BADGE_RUNS {
-            let [r, g, b, a] = run.color;
-            ui.rect(
-                x + (run.x + shift) * scale,
-                y + (run.y + shift) * scale,
-                run.width * scale,
-                run.height * scale,
-                [r * shade, g * shade, b * shade, a * alpha],
-                0.0,
-            );
-        }
-    }
-}
-
 impl TabList {
-    pub fn set_badges(&mut self, uuids: impl Iterator<Item = u128>) {
-        self.badges.clear();
-        self.badges.extend(uuids);
-        self.key = None;
-    }
-
-    pub fn has_badge(&self, uuid: u128) -> bool {
-        self.badges.contains(&uuid)
-    }
-
     pub fn sync(
         &mut self,
         players: &PlayerList,
@@ -434,8 +401,7 @@ impl TabList {
                 None => formatted_name(board, &info.name),
             };
             mask_spans(&mut name, local, nick);
-            let badge = self.badges.contains(&info.uuid);
-            let name_width = spans_width(font, &name) + if badge { BADGE_ADVANCE } else { 0.0 };
+            let name_width = spans_width(font, &name);
             self.max_name = self.max_name.max(name_width);
             let score = objective
                 .and_then(|(objective, _)| board.score(&info.name, objective))
@@ -451,7 +417,6 @@ impl TabList {
                     .and_then(|url| previous_faces.get(url).copied());
                 self.entries.push(TabEntry {
                     name,
-                    badge,
                     spectator: info.gamemode == GAMEMODE_SPECTATOR,
                     ping: info.ping,
                     score,
@@ -592,13 +557,7 @@ impl TabList {
             } else {
                 1.0
             };
-            let name_x = if entry.badge {
-                draw_badge(ui, tx, cy, alpha);
-                tx + BADGE_ADVANCE
-            } else {
-                tx
-            };
-            draw_spans(font, ui, (name_x, cy), &entry.name, alpha, true);
+            draw_spans(font, ui, (tx, cy), &entry.name, alpha, true);
             if self.hearts.is_some() && !entry.spectator {
                 let x1 = tx + self.max_name + 1.0;
                 let x2 = x1 + value_width;
@@ -929,43 +888,6 @@ mod tests {
             &font(),
         );
         assert_eq!(chat::plain(&tab.entries[0].name), "Me");
-    }
-
-    #[test]
-    fn mako_players_get_a_badge_and_a_wider_name_column() {
-        let mut players = PlayerList::default();
-        players.apply(PlayerListUpdate::Add(vec![
-            info(1, "Mako", 0, 5),
-            info(2, "Other", 0, 5),
-        ]));
-        let board = Scoreboard::default();
-        let mut tab = TabList::default();
-        let sync = |tab: &mut TabList| {
-            tab.sync(
-                &players,
-                &board,
-                ("me", None),
-                (0, &[], &[]),
-                427.0,
-                &font(),
-            );
-        };
-        sync(&mut tab);
-        assert!(tab.entries.iter().all(|entry| !entry.badge));
-        let plain = tab.max_name;
-        tab.set_badges([1].into_iter());
-        sync(&mut tab);
-        assert!(tab.has_badge(1));
-        assert!(tab.entries[0].badge);
-        assert!(!tab.entries[1].badge);
-        let badged = font().width("Mako") + BADGE_ADVANCE;
-        assert!((tab.max_name - badged.max(plain)).abs() < 1e-3);
-        let mut ui = Ui::new();
-        ui.begin(854, 480, 2.0);
-        tab.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().tab);
-        tab.set_badges(std::iter::empty());
-        sync(&mut tab);
-        assert!(!tab.entries[0].badge);
     }
 
     #[test]

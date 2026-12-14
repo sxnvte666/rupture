@@ -7,7 +7,7 @@ const BLURRED_WIDTH: u32 = 480;
 const BLUR_RADIUS: usize = 4;
 const FADE: Duration = Duration::from_millis(350);
 
-const FILES: [(&str, &[u8]); 4] = [
+const FILES: [(&str, &[u8]); 5] = [
     (
         "graphite",
         include_bytes!("../../../docs/images/wallpapers/graphite.webp"),
@@ -23,6 +23,10 @@ const FILES: [(&str, &[u8]); 4] = [
     (
         "winter",
         include_bytes!("../../../docs/images/wallpapers/winter.webp"),
+    ),
+    (
+        "rupture",
+        include_bytes!("../../../docs/images/wallpapers/rupture.webp"),
     ),
 ];
 

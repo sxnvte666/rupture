@@ -61,7 +61,6 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
-use crate::chat_badge;
 use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
@@ -132,7 +131,7 @@ use crate::widgets::Field;
 use crate::widgets::Rect;
 use mako_import::HintState;
 
-const TITLE: &str = "Mako Client";
+const TITLE: &str = "Rupture";
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
@@ -358,7 +357,6 @@ pub struct App {
     /// The Peakstone mod that builds 3D skin layers now, and the skins still waiting for their mesh.
     skin_mesher: Option<(String, u64)>,
     skin_mesh_queue: VecDeque<(u16, mako_assets::Image)>,
-    cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
     saturation: f32,
@@ -1327,18 +1325,7 @@ impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
-        crate::cosmetics::set(settings.cape);
-        crate::model_cosmetics::set_hat(settings.hat.as_deref());
         let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
-        let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
-            crate::cape_catalog::start();
-            crate::cosmetics_sync::CosmeticsSync::start(
-                mako_auth::Endpoints::default(),
-                options.session.clone(),
-            )
-        } else {
-            crate::cosmetics_sync::CosmeticsSync::disabled()
-        };
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         crate::startup::mark("settings loaded");
@@ -1482,7 +1469,6 @@ impl App {
             skins: Arc::new(Skins::new(cache_dir())),
             skin_mesher: None,
             skin_mesh_queue: VecDeque::new(),
-            cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
             saturation: 5.0,
@@ -1716,7 +1702,6 @@ impl App {
             .set_tiles(mako_render::BlockTiles::new(atlas));
         let mut renderer = Renderer::from_opened(gpu, atlas)?;
         crate::startup::mark("renderer ready");
-        crate::cosmetics::install_hd(&mut renderer);
         if self.frame_stats.is_some() {
             renderer.track_presents();
             renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
@@ -1961,7 +1946,7 @@ impl App {
                     .mod_menu
                     .profile_server_joined(&address, &mut self.mods)
                 {
-                    self.local_chat(&format!("Mako profile {name} for this server."));
+                    self.local_chat(&format!("Rupture profile {name} for this server."));
                 }
                 if let Some(note) = self.net.as_ref().and_then(NetSession::recording_start_note) {
                     self.recording_chat(&note);
@@ -2368,7 +2353,7 @@ impl App {
     }
 
     fn recording_chat(&mut self, note: &str) {
-        let line = format!("\u{a7}e[Mako]\u{a7}r {note}");
+        let line = format!("\u{a7}e[Rupture]\u{a7}r {note}");
         self.hud.push_chat(
             chat::legacy(&line, mako_render::rgb(0xffffff)),
             1,
@@ -2532,10 +2517,8 @@ impl App {
                 }
             }
             MenuEvent::Options => self.options_menu.open(false, None),
-            MenuEvent::Store => self.mod_menu.open_store(),
             MenuEvent::Themes => self.mod_menu.open_themes(),
             MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
-            MenuEvent::Locker => self.mod_menu.open_locker(),
             MenuEvent::Import => {
                 if let Some(source) = self.import_offer_source.take() {
                     self.mod_menu.set_options(&self.game_options);
@@ -2821,16 +2804,6 @@ impl App {
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
             self.hud.server_ui.mask_chat(&mut pieces);
-            if *position != 2 {
-                let ui = &self.hud.server_ui;
-                let names = self
-                    .world
-                    .players
-                    .iter()
-                    .filter(|info| ui.has_badge(info.uuid))
-                    .map(|info| info.name.as_str());
-                chat_badge::insert(&mut pieces, names, self.font.char_advance(' '));
-            }
             self.hud.push_chat_styled(&pieces, *position, now);
         }
         if let Some(matches) = changes.tab_complete {
@@ -4295,8 +4268,6 @@ impl App {
 
     fn save_settings(&mut self) {
         self.settings.capture_sound(self.sounds.volumes());
-        self.settings.cape = crate::cosmetics::current();
-        self.settings.hat = crate::model_cosmetics::hat().map(|hat| hat.to_string());
         if let Err(error) = self.settings.save(settings_path().as_deref()) {
             log::warn!("cannot save settings: {error}");
         }
@@ -5055,12 +5026,6 @@ impl App {
                 uuid: Some(session.uuid.clone()),
                 name: session.name.clone(),
             });
-        }
-        if self.options.benchmark.is_none() && !self.options.smoke {
-            self.cosmetics_sync = crate::cosmetics_sync::CosmeticsSync::start(
-                mako_auth::Endpoints::default(),
-                Some(session.clone()),
-            );
         }
         self.options.name = session.name.clone();
         self.player_name = session.name.clone();
@@ -7013,12 +6978,12 @@ impl App {
                     .and_then(|i| i.textures.as_ref())
                     .filter(|_| !hide_skin);
                 let mut look = self.skins.look(uuid, textures);
+                // A Minecraft cape always wins; OptiFine only fills in for players without one.
                 if !hide_skin
-                    && self.mods.cosmetics_allowed()
-                    && let Some(choice) = self.cosmetics_sync.cape(uuid)
-                    && let Some(slot) = self.cosmetic_cape(choice)
+                    && textures.is_none_or(|t| t.cape_url.is_none())
+                    && let Some(info) = info
                 {
-                    look.cape = Some(slot);
+                    look.cape = self.skins.optifine_cape(&info.name);
                 }
                 let cape = look
                     .cape
@@ -7070,12 +7035,6 @@ impl App {
                     local: false,
                     armour: gear::armour_from(&entity.equipment),
                 };
-                if !hide_skin && self.mods.cosmetics_allowed() {
-                    crate::model_cosmetics::wear(
-                        mesh,
-                        crate::model_cosmetics::hat_of(uuid).as_deref(),
-                    );
-                }
                 mesh.set_ghost(entity.is_invisible());
                 match entity.bed {
                     Some(bed) => mesh.player_sleeping_dressed(
@@ -7156,7 +7115,7 @@ impl App {
                 line,
                 (right, up),
                 (&tag.name, &tag.name_layout),
-                (sneaking, self.hud.server_ui.has_badge(uuid)),
+                (sneaking, false),
                 style,
             );
         }
@@ -7178,7 +7137,6 @@ impl App {
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
             let crown = gear::head_item(&self.item_icons, &equipment);
-            self.wear_own_hat(mesh);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -7189,12 +7147,6 @@ impl App {
                 None => mesh.player_dressed(&instance, held.as_ref(), crown.as_ref()),
             }
             mesh.set_lamp([1.0; 3]);
-        }
-    }
-
-    fn wear_own_hat(&self, mesh: &mut EntityMesh) {
-        if !self.mods.nick_hides_skin() && self.mods.cosmetics_allowed() {
-            crate::model_cosmetics::wear(mesh, crate::model_cosmetics::effective_hat().as_deref());
         }
     }
 
@@ -7236,7 +7188,7 @@ impl App {
             name_tag_anchor(feet, sneaking),
             axes,
             (&tag.name, &tag.name_layout),
-            (sneaking, ui.has_badge(info.uuid)),
+            (sneaking, false),
             self.name_tag_style(),
         );
     }
@@ -7330,26 +7282,15 @@ impl App {
         }
     }
 
-    fn own_look(&self) -> Look {
-        let mut look = self.own_skin_look();
-        if !self.mods.nick_hides_skin()
-            && self.mods.cosmetics_allowed()
-            && let Some(slot) = self.cosmetic_cape(crate::cosmetics::effective())
-        {
-            look.cape = Some(slot);
+    fn own_skin_look(&self) -> Look {
+        let mut look = self.own_profile_look();
+        if look.cape.is_none() && !self.mods.nick_hides_skin() {
+            look.cape = self.skins.optifine_cape(&self.player_name);
         }
         look
     }
 
-    fn cosmetic_cape(&self, choice: crate::cosmetics::CapeChoice) -> Option<u16> {
-        if let Some(slot) = crate::cosmetics::hd_slot(choice) {
-            return Some(slot);
-        }
-        let (key, png) = choice.texture()?;
-        self.skins.embedded_cape(&key, &png)
-    }
-
-    fn own_skin_look(&self) -> Look {
+    fn own_profile_look(&self) -> Look {
         let session = self.options.session.as_ref();
         let own = self.net.as_ref().and_then(NetSession::uuid);
         if self.mods.nick_hides_skin() {
@@ -7379,7 +7320,7 @@ impl App {
         equipment: &[Option<Worn>; EQUIPMENT_SLOTS],
     ) -> PlayerInstance {
         let player = &self.sim.player;
-        let look = self.own_look();
+        let look = self.own_skin_look();
         PlayerInstance {
             position: self.sim.eye_position() - Vec3::Y * player.eye_height(),
             body_yaw: sample.body_yaw,
@@ -7452,7 +7393,7 @@ impl App {
         let invisible = self.particles.own_potion.invisible;
         let Some(worn) = self.hand.shown() else {
             if !invisible {
-                let look = self.own_look();
+                let look = self.own_skin_look();
                 mesh.hand_arm(
                     pose.arm(),
                     &HandArm {
@@ -7468,7 +7409,7 @@ impl App {
         };
         if worn.item == ITEM_FILLED_MAP {
             if !invisible {
-                let look = self.own_look();
+                let look = self.own_skin_look();
                 let arm = HandArm {
                     model: look.model,
                     skin: look.skin,
@@ -7592,7 +7533,6 @@ impl App {
                 .as_ref()
                 .and_then(|worn| self.item_icons.held(worn));
             let crown = gear::head_item(&self.item_icons, &equipment);
-            self.wear_own_hat(mesh);
             mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
@@ -8568,9 +8508,6 @@ impl App {
         let physics_active = self.physics_active();
         let third_person = self.view_perspective() != Perspective::First;
         let peakstone_typing = !self.game_focused();
-        let player_look = self.own_skin_look();
-        self.mod_menu
-            .set_player(&self.player_name, player_look.skin, player_look.model);
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -8914,27 +8851,6 @@ impl App {
                 &self.own_skin_look(),
                 self.skins_loaded,
             );
-        } else if self.mod_menu.locker_preview().is_some()
-            || !self.mod_menu.floating_capes().is_empty()
-            || !self.mod_menu.floating_hats().is_empty()
-        {
-            gui_models.clear();
-            if let Some(preview) = self.mod_menu.locker_preview() {
-                let look = self.own_skin_look();
-                let cape = self.cosmetic_cape(preview.cape()).or(look.cape);
-                crate::model_cosmetics::wear(&mut gui_models, self.mod_menu.preview_hat());
-                preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
-            }
-            for floating in self.mod_menu.floating_hats() {
-                if let Some(worn) = crate::model_cosmetics::worn(floating.item()) {
-                    floating.draw(&mut gui_models, &worn);
-                }
-            }
-            for floating in self.mod_menu.floating_capes() {
-                if let Some(slot) = self.cosmetic_cape(floating.choice()) {
-                    floating.draw(&mut gui_models, slot);
-                }
-            }
         } else {
             let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));
             self.push_inventory_player(&mut gui_models, preview);
@@ -8971,33 +8887,8 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
-        crate::cosmetics::pump_hd(&mut gfx.renderer);
-        crate::model_cosmetics::pump(&gfx.renderer);
         self.update_skin_meshes();
         let Some(gfx) = &mut self.gfx else { return };
-        let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
-        let allowed = self.mods.cosmetics_allowed();
-        self.cosmetics_sync.play(Instant::now(), self.in_game);
-        self.cosmetics_sync.tick(
-            Instant::now(),
-            crate::cosmetics::current(),
-            own_uuid,
-            self.world
-                .players
-                .iter()
-                .filter(|_| allowed)
-                .map(|player| player.uuid),
-        );
-        let badge_owner = own_uuid.or_else(|| {
-            let session = self.options.session.as_ref();
-            session.and_then(|s| parse_uuid(&s.uuid))
-        });
-        self.hud.server_ui.set_badges(
-            (self.cosmetics_sync.badge_generation(), allowed, badge_owner),
-            self.cosmetics_sync
-                .mako_players(badge_owner)
-                .filter(|_| allowed),
-        );
         self.menu.pump_icons(&gfx.renderer);
         self.mod_menu.pump_icons(&gfx.renderer);
         self.tile_view
@@ -9277,7 +9168,6 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.close_world_save();
         self.wait_for_saves();
-        self.cosmetics_sync.finish();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

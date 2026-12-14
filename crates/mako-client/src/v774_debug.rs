@@ -12,7 +12,7 @@ const BACKGROUND: u32 = 0x505050;
 const BACKGROUND_ALPHA: f32 = 0.56;
 const TRUE_COLOR: u32 = 0x55ff55;
 const FALSE_COLOR: u32 = 0xff5555;
-pub const VERSION: &str = "Minecraft 1.21.11 (Mako Client)";
+pub const VERSION: &str = "Minecraft 1.21.11 (Rupture)";
 pub const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 
 /// The block under the crosshair as the debug screen lists it.
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn left_column_lists_the_player_state() {
         let lines = build(&snapshot(None));
-        assert_eq!(lines.left[0], "Minecraft 1.21.11 (Mako Client)");
+        assert_eq!(lines.left[0], "Minecraft 1.21.11 (Rupture)");
         assert_eq!(lines.left[1], "144 fps");
         assert!(
             lines

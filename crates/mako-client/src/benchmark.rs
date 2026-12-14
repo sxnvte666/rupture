@@ -584,7 +584,7 @@ fn write_json(path: &Path, report: &serde_json::Value) -> Result<()> {
 pub fn print(run: &Run<'_>, path: Option<&Path>) {
     let s = run.summary;
     println!(
-        "Mako Client benchmark ({} s after {} s warm-up)",
+        "Rupture benchmark ({} s after {} s warm-up)",
         run.settings.seconds, run.settings.warmup
     );
     println!(

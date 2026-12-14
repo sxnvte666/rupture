@@ -5,10 +5,8 @@ use std::time::{Duration, Instant};
 use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::chat::{Click, Hover, Span, Styled, Translations, linkify};
-use crate::chat_badge;
 use crate::font::{BitmapFont, LINE};
 use crate::game_options::{ChatVisibility, GameOptions};
-use crate::scoreboard_ui::draw_badge_scaled;
 use crate::text::{draw_spans, spans_width, with_alpha, wrap_spans, wrap_styled};
 use crate::tooltip;
 use crate::ui_style::ChatStyle;
@@ -411,9 +409,6 @@ impl ChatView {
             );
             let mut pen = TEXT_LEFT;
             for piece in &line.pieces {
-                if chat_badge::is_badge(piece) {
-                    draw_badge_scaled(ui, (pen, y + scale), scale, alpha);
-                }
                 pen += font.draw_styled(
                     ui,
                     (pen, y + scale),
@@ -481,14 +476,6 @@ impl ChatView {
             return;
         };
         match hover.as_ref() {
-            Hover::Badge => {
-                let text = [Span {
-                    text: "Mako user".into(),
-                    color: rgb(0xffffff),
-                    format: Default::default(),
-                }];
-                draw_tooltip(ui, font, &text, cursor);
-            }
             Hover::Text(text) => draw_tooltip(ui, font, text, cursor),
             Hover::Item(stack) => {
                 let lines = tooltip::lines(stack, lang);

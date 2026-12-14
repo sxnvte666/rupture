@@ -14,22 +14,16 @@ mod border_view;
 mod boss;
 mod bot;
 mod brand;
-mod cape_catalog;
 mod catalog_icons;
 mod chat;
-mod chat_badge;
 mod chat_history;
 mod chat_item;
 mod chat_view;
 mod chunk_borders;
 mod chunk_ram;
 mod clipboard;
-mod coin_pill;
-mod coins;
 mod commands;
 mod containers;
-mod cosmetics;
-mod cosmetics_sync;
 mod crash;
 mod crash_log;
 mod crosshair;
@@ -78,7 +72,6 @@ mod mobs;
 mod mod_menu;
 mod mod_preview;
 mod mod_profiles;
-mod model_cosmetics;
 mod modrinth;
 mod mods;
 mod nametag;
@@ -118,7 +111,6 @@ mod sound;
 mod startup;
 mod statistics;
 mod stats_data;
-mod store;
 mod survival;
 mod tab_complete;
 mod table_books;
@@ -257,13 +249,13 @@ fn main() -> Result<()> {
     };
     if session.is_none() && OFFLINE_ALLOWED && benchmark.is_none() {
         log::warn!(
-            "No Minecraft account: this development build plays offline as {}. Online servers will refuse to let you in; start the client from Mako Launcher (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher) and sign in to play on them.",
+            "No Minecraft account: this development build plays offline as {}. Online servers will refuse to let you in; start the client from Rupture Launcher (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher) and sign in to play on them.",
             value("--name").unwrap_or("MakoDev")
         );
     }
     if session.is_none() && !OFFLINE_ALLOWED && benchmark.is_none() {
         bail!(
-            "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
+            "Start Rupture from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
         );
     }
     let name = session
@@ -397,12 +389,12 @@ fn main() -> Result<()> {
         || mako_assets::MinecraftDir::locate().is_ok_and(|dir| dir.has_game_files());
     if OFFLINE_ALLOWED && !has_game_files {
         log::warn!(
-            "The Minecraft 1.8.9 files were not found, so blocks show placeholder textures. Run Mako Launcher once (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher), sign in and press Play: it downloads them from Mojang."
+            "The Minecraft 1.8.9 files were not found, so blocks show placeholder textures. Run Rupture Launcher once (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher), sign in and press Play: it downloads them from Mojang."
         );
     }
     if !OFFLINE_ALLOWED && !has_game_files {
         log::error!(
-            "The Minecraft 1.8.9 files were not found. Open Mako Launcher and press Play, and it downloads them from Mojang."
+            "The Minecraft 1.8.9 files were not found. Open Rupture Launcher and press Play, and it downloads them from Mojang."
         );
         std::process::exit(mako_assets::MISSING_FILES_EXIT_CODE);
     }

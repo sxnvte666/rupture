@@ -917,58 +917,6 @@ fn peakstone_scene_menu(menu: &mut ModMenu) {
     }];
 }
 
-fn stand_in_avatar() -> Vec<u8> {
-    const SIZE: u32 = 64;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let t = fy / SIZE as f32;
-            let mut pixel = [
-                (0x3b as f32 + (0x8a - 0x3b) as f32 * t) as u8,
-                (0x6f as f32 + (0x4f - 0x6f) as f32 * t) as u8,
-                (0xd8 as f32 + (0xe0 - 0xd8) as f32 * t) as u8,
-                255,
-            ];
-            let head = (fx - 32.0).powi(2) + (fy - 26.0).powi(2) <= 11.0 * 11.0;
-            let body = ((fx - 32.0) / 22.0).powi(2) + ((fy - 64.0) / 22.0).powi(2) <= 1.0;
-            if head || body {
-                pixel = [0xf2, 0xf5, 0xff, 255];
-            }
-            rgba.extend_from_slice(&pixel);
-        }
-    }
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, SIZE, SIZE);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    if let Ok(mut writer) = encoder.write_header() {
-        let _ = writer.write_image_data(&rgba);
-    }
-    out
-}
-
-fn store_creators_catalog() {
-    use crate::cosmetics::{Catalog, Creator, CreatorLinks};
-    let picture: std::sync::Arc<[u8]> = stand_in_avatar().into();
-    let creator = |id: &str, name: &str, avatar: Option<std::sync::Arc<[u8]>>| Creator {
-        id: id.into(),
-        name: name.into(),
-        avatar,
-        banner: None,
-        links: CreatorLinks::default(),
-        since: None,
-        items: std::sync::Arc::from([std::sync::Arc::<str>::from("pizza_orbit")]),
-    };
-    crate::cosmetics::apply_catalog(Catalog {
-        creators: vec![
-            creator("neo", "M00nNeo", Some(picture)),
-            creator("straw", "strawbariz", None),
-        ],
-        ..Catalog::default()
-    });
-}
-
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let (name, help) = match name.strip_suffix("-help") {
@@ -1013,29 +961,6 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "inventory-hud-editor"
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
-        "store" | "store-coins" | "store-explore" => Some(ModPage::Store),
-        "store-creators" | "store-creator" => {
-            store_creators_catalog();
-            Some(ModPage::Store)
-        }
-        "store-owned" | "store-side" => {
-            use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
-            set_owned(Owned::from_items(["beta", "mako_beta"]));
-            set(CapeChoice::from_item("mako_beta").unwrap_or_default());
-            set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
-            Some(ModPage::Store)
-        }
-        "locker" | "locker-hats" => {
-            crate::cosmetics::set(
-                crate::cosmetics::CapeChoice::from_item("mako_beta").unwrap_or_default(),
-            );
-            if name == "locker-hats" {
-                use crate::cosmetics::{Owned, set_owned};
-                set_owned(Owned::from_items(["mako_beta", "hat_top_hat", "hat_halo"]));
-                crate::model_cosmetics::set_hat(Some("hat_top_hat"));
-            }
-            Some(ModPage::Locker)
-        }
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
             let wanted = name.strip_prefix("mod-")?;
@@ -1169,18 +1094,12 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         let mut menu = ModMenu::new();
         if name == "themes-title" {
             menu.open_themes();
-        } else if name == "locker" || name == "locker-hats" {
-            menu.open_locker();
-            if name == "locker-hats" {
-                menu.set_locker_tab(1);
-            }
         } else {
             menu.open(page);
         }
         if name == "peakstone-catalog" {
             peakstone_scene_menu(&mut menu);
         }
-        menu.pin_sidebar(name == "mods-sidebar");
         menu.set_crosshair_editor(name == "crosshair-editor");
         if help {
             menu.show_help_now();
@@ -1542,7 +1461,6 @@ fn interaction_particles(
 
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
-const FLOAT_SLOT_BASE: u16 = 2;
 
 fn load_custom(renderer: &mut Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
     let mut slots = (None, None);
@@ -2031,146 +1949,6 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
         custom,
         textured,
     ));
-    Ok(())
-}
-
-const HATS_DIR: &str = "brand/cosmetics/hats";
-const HATS_PER_SHOT: usize = 3;
-
-struct HatShot {
-    side: bool,
-    group: usize,
-}
-
-fn snapshot_hats() -> Result<()> {
-    let dir = std::env::var_os("MAKO_HATS_DIR").map_or_else(
-        || std::path::PathBuf::from(HATS_DIR),
-        std::path::PathBuf::from,
-    );
-    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-        .with_context(|| format!("cannot read {}", dir.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.join("geometry.json").is_file())
-        .collect();
-    folders.sort();
-    let mut items = Vec::new();
-    for folder in folders {
-        let read = |name: &str| {
-            std::fs::read(folder.join(name))
-                .with_context(|| format!("cannot read {}/{name}", folder.display()))
-        };
-        let meta: serde_json::Value = serde_json::from_slice(&read("item.json")?)?;
-        let attach = meta["attach"]
-            .as_str()
-            .and_then(mako_render::Attach::from_name)
-            .context("item.json needs a valid attach")?;
-        let (model, image) = crate::model_cosmetics::read_art(
-            &read("geometry.json")?,
-            &read("texture.png")?,
-            attach,
-        )?;
-        let text = |key: &str| -> Arc<str> { meta[key].as_str().unwrap_or_default().into() };
-        let source = match meta["source"].as_str() {
-            Some("coins") => crate::cosmetics::Source::Coins,
-            Some("free") => crate::cosmetics::Source::Free,
-            _ => crate::cosmetics::Source::Code,
-        };
-        let id = text("item");
-        items.push(crate::model_cosmetics::ModelItem {
-            item: id.clone(),
-            label: text("label"),
-            hint: text("hint"),
-            locked: text("locked"),
-            about: text("about"),
-            order: meta["order"].as_i64().unwrap_or(0),
-            key: id,
-            attach,
-            over_armour: meta["over_armour"].as_bool().unwrap_or(false),
-            model: Arc::new(model),
-            texture: Arc::new(image),
-            meta: crate::cosmetics::ItemMeta {
-                source,
-                price_coins: meta["price_coins"]
-                    .as_u64()
-                    .and_then(|price| u32::try_from(price).ok()),
-                added: meta["added"].as_str().map(Arc::from),
-                ..crate::cosmetics::ItemMeta::default()
-            },
-        });
-    }
-    crate::model_cosmetics::apply(items);
-    Ok(())
-}
-
-fn hat_shot(name: Option<&str>) -> Option<HatShot> {
-    let (view, group) = name?.strip_prefix("hats-")?.split_once('-')?;
-    let side = match view {
-        "front" => false,
-        "side" => true,
-        _ => return None,
-    };
-    let group = usize::from(group.bytes().next()?.checked_sub(b'a')?);
-    Some(HatShot { side, group })
-}
-
-fn hats_scene(renderer: &mut Renderer, shot: &HatShot, textured: bool) -> Result<()> {
-    let dir = std::env::var_os("MAKO_HATS_DIR").map_or_else(
-        || std::path::PathBuf::from(HATS_DIR),
-        std::path::PathBuf::from,
-    );
-    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-        .with_context(|| format!("cannot read {}", dir.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.join("geometry.json").is_file())
-        .collect();
-    folders.sort();
-    let group = folders
-        .chunks(HATS_PER_SHOT)
-        .nth(shot.group)
-        .unwrap_or_default();
-    let mut worn = Vec::new();
-    for (index, folder) in group.iter().enumerate() {
-        let read = |name: &str| {
-            std::fs::read(folder.join(name))
-                .with_context(|| format!("cannot read {}/{name}", folder.display()))
-        };
-        let item: serde_json::Value = serde_json::from_slice(&read("item.json")?)?;
-        let attach = item["attach"]
-            .as_str()
-            .and_then(mako_render::Attach::from_name)
-            .context("item.json needs a valid attach")?;
-        let (model, image) = crate::model_cosmetics::read_art(
-            &read("geometry.json")?,
-            &read("texture.png")?,
-            attach,
-        )?;
-        let texture = u16::try_from(index)?;
-        anyhow::ensure!(
-            renderer.set_cosmetic_texture(texture, &image),
-            "cannot upload the texture of {}",
-            folder.display()
-        );
-        worn.push(mako_render::WornModel {
-            model: Arc::new(model),
-            texture,
-            over_armour: item["over_armour"].as_bool().unwrap_or(false),
-        });
-    }
-    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
-    let yaw = if shot.side { 90.0 } else { 180.0 };
-    let mesh = renderer.entities_mut();
-    mesh.clear();
-    for (index, item) in worn.into_iter().enumerate() {
-        let at = Vec3::new(x + (index as f32 - 1.0) * 1.1, y, z + 2.6);
-        mesh.wear(item);
-        mesh.player(&snapshot_player(
-            at,
-            yaw,
-            SkinModel::Classic,
-            (None, None),
-            textured,
-        ));
-    }
     Ok(())
 }
 
@@ -3156,26 +2934,6 @@ fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
     );
 }
 
-fn mako_label_scene(renderer: &mut Renderer, font: &BitmapFont) {
-    let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
-    let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
-    zombie.body_yaw = 160.0;
-    let mesh = renderer.entities_mut();
-    mesh.mob(&zombie);
-    let spans = crate::chat::legacy("Harbor", mako_render::rgb(0xffffff));
-    mesh.label_badged(
-        position + Vec3::Y * 2.3,
-        (Vec3::NEG_X, Vec3::Y),
-        crate::text::spans_width(font, &spans),
-        (
-            crate::text::colored_glyphs(font, &spans),
-            crate::text::span_lines(font, &spans),
-        ),
-        false,
-        true,
-    );
-}
-
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
 const FAR_CHUNKS: (i32, i32) = (27084, 27093);
@@ -3312,7 +3070,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
-    crate::cosmetics::install_hd(&mut renderer);
     let mut font = BitmapFont::from_atlas(&[]);
     let mut hud = Hud::new(font.clone());
     let head_scene = matches!(
@@ -3770,9 +3527,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("health-tag-mob") {
         health_mob_scene(&mut renderer, &font);
     }
-    if scene.name == Some("chat-mako-user") {
-        mako_label_scene(&mut renderer, &font);
-    }
     if let Some(options) = video_scene_options(scene.name) {
         load_cloud_texture(&mut renderer);
         load_shadow_texture(&mut renderer);
@@ -3793,9 +3547,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         Some("players" | "players-slim" | "players-sleeping" | "nametag-mod")
     ) {
         push_players(&mut renderer, scene, textured)?;
-    }
-    if let Some(shot) = hat_shot(scene.name) {
-        hats_scene(&mut renderer, &shot, textured)?;
     }
     if scene.name == Some("nametag-mod") {
         nametag_scene(&mut renderer, &font);
@@ -3888,12 +3639,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     let custom = load_custom(&mut renderer, scene)?;
-    if scene
-        .name
-        .is_some_and(|name| name.starts_with("locker") || name.starts_with("store"))
-    {
-        snapshot_hats()?;
-    }
     let mut mod_scene = mods_scene(scene);
     if let Some((_, Some(menu))) = &mut mod_scene {
         menu.pump_icons(&renderer);
@@ -4009,11 +3754,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 }
             }
             Some("mods-profiles") => menu.show_profile_code_copied(mods),
-            Some("store-side") => menu.open_store_view(crate::mod_menu::StoreView::Detail(0)),
-            Some("store-coins") => menu.scroll_store_to_end(),
-            Some("store-explore") => menu.open_store_view(crate::mod_menu::StoreView::Explore),
-            Some("store-creators") => menu.open_store_view(crate::mod_menu::StoreView::Creators),
-            Some("store-creator") => menu.open_store_view(crate::mod_menu::StoreView::Creator(0)),
             _ => {}
         }
         if let Some((x, y)) = scene.cursor {
@@ -4090,22 +3830,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ui.size().1 - 32.0,
         );
     }
-    if scene.name == Some("chat-mako-user") {
-        hud.screen = crate::hud::Screen::chat("");
-        let space = font.char_advance(' ');
-        for text in [
-            "<Steve> anyone seen the new client?",
-            "<Harbor> yes, the logo shows next to my name",
-            "[MVP+] Harbor: and in ranked chat lines too",
-            "<Alex> Harbor: nice",
-        ] {
-            let mut pieces =
-                crate::chat::parse_styled(&serde_json::json!({"text": text}).to_string(), &lang);
-            crate::chat_badge::insert(&mut pieces, ["Harbor"].into_iter(), space);
-            hud.push_chat_styled(&pieces, 0, Instant::now());
-        }
-        hud.set_cursor(8.0, ui.size().1 - 44.0);
-    }
     if scene.name == Some("sign-editor") {
         let lines = [
             "Mako".to_string(),
@@ -4140,11 +3864,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair, None);
     }
     let mut health_preview = None;
-    let mut locker_preview = None;
     let mut sky_preview = None;
-    let mut floating_capes = Vec::new();
-    let mut floating_hats = Vec::new();
-    let mut preview_hat: Option<String> = None;
     if let Some((mods, menu)) = &mut mod_scene {
         let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
         if menu.is_none() || live {
@@ -4157,11 +3877,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         if let Some(menu) = menu {
             health_preview = menu.draw(ui, view, mods, &frame);
-            locker_preview = menu.locker_preview();
             sky_preview = menu.sky_preview();
-            floating_capes = menu.floating_capes().to_vec();
-            floating_hats = menu.floating_hats().to_vec();
-            preview_hat = menu.preview_hat().map(str::to_owned);
         }
     }
     if scene.name == Some("screenshot-panel") {
@@ -4293,56 +4009,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 skin: custom.0,
                 cape: None,
             },
-            textured,
-        );
-    }
-    let mut float_slots: Vec<(crate::cosmetics::CapeChoice, u16)> = Vec::new();
-    for floating in &floating_capes {
-        let choice = floating.choice();
-        let known = float_slots.iter().find(|(c, _)| *c == choice).map(|e| e.1);
-        let hd = crate::cosmetics::hd_slot(choice);
-        let slot = hd.or(known).or_else(|| {
-            let slot = FLOAT_SLOT_BASE + float_slots.len() as u16;
-            let (_, png) = choice.texture()?;
-            let image = mako_assets::player_cape(&png).ok()?;
-            let placed = renderer.set_skin_slot(slot, &image);
-            placed.then(|| float_slots.push((choice, slot)))?;
-            Some(slot)
-        });
-        if let Some(slot) = slot {
-            floating.draw(renderer.gui_entities_mut(), slot);
-        }
-    }
-    for _ in 0..4 {
-        for hat in &floating_hats {
-            let _ = crate::model_cosmetics::worn(hat.item());
-        }
-        if let Some(hat) = &preview_hat {
-            let _ = crate::model_cosmetics::worn(hat);
-        }
-        crate::model_cosmetics::pump(&renderer);
-    }
-    for hat in &floating_hats {
-        if let Some(worn) = crate::model_cosmetics::worn(hat.item()) {
-            hat.draw(renderer.gui_entities_mut(), &worn);
-        }
-    }
-    if let Some(preview) = locker_preview {
-        crate::model_cosmetics::wear(renderer.gui_entities_mut(), preview_hat.as_deref());
-        let worn = crate::cosmetics::hd_slot(preview.cape()).or_else(|| {
-            float_slots
-                .iter()
-                .find(|(choice, _)| *choice == preview.cape())
-                .map(|entry| entry.1)
-        });
-        preview.draw(
-            renderer.gui_entities_mut(),
-            &crate::skins::Look {
-                model: SkinModel::Classic,
-                skin: custom.0,
-                cape: None,
-            },
-            custom.1.or(worn),
             textured,
         );
     }
