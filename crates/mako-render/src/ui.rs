@@ -24,9 +24,9 @@ const GLYPH_COLUMNS: u32 = GUI_WIDTH / mako_assets::GLYPH_CELL;
 const GLYPH_SLOTS: u32 = GLYPH_COLUMNS * mako_assets::GUI_GLYPH_ROWS;
 const MAX_TEXT_PX: f32 = 256.0;
 const INITIAL_UI_QUADS: u32 = 4096;
-const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
-const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
-const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
+const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/CormorantGaramond-SemiBold.otf");
 
 pub type Color = [f32; 4];
 
