@@ -1,3 +1,8 @@
+> [!WARNING]
+> "Rupture" is a fork of Mako Client, It's a tweaked "my version" of the client. 98% of the development is AI Made, use the original one, it will be a lot better.
+> If you don`t mind that this is "vibe-coded" you're free to use it ^^
+
+
 <p align="center">
   <img src="web/assets/mako-logo-512.png" alt="Mako Client" width="120">
 </p>
