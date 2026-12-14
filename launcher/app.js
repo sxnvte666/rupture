@@ -2,12 +2,6 @@ import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
 import { startInfoTips } from "./info-tips.js";
 import { lastResultText, resolveSection, useSegmented } from "./settings-ui.js";
-import {
-  ACTION_COMMANDS,
-  UP_TO_DATE_MS,
-  statusView,
-  trackUpToDate,
-} from "./update-status.js";
 import { applyHero, DEFAULT_HERO, heroById } from "./heroes.js";
 import { quickServers, serverFormError } from "./servers-ui.js";
 import {
@@ -78,11 +72,6 @@ let stateVersion = 0;
 let pollFailed = false;
 let polling = false;
 let lastPoll = "";
-let updateNotice = null;
-let upToDateSince = null;
-let upToDateTimer = null;
-let updateEvents = 0;
-let pillAction = null;
 let sessionNotice = null;
 let shownCrash = null;
 let launchAfterSignIn = false;
@@ -95,8 +84,6 @@ const serverReach = new Map();
 const defaults = {
   player_name: "MakoDev",
   checker: false,
-  auto_update: true,
-  update_channel: "stable",
   game_version: "1.8.9",
   enabled_mods: [],
   analytics: null,
@@ -220,7 +207,6 @@ function page(name) {
   if (name === "servers" && state) loadServers();
   if (name === "mods") loadMods();
   if (name === "packs" && !packs) loadPacks();
-  renderUpdate();
   $("main").scrollTo(0, 0);
 }
 
@@ -234,16 +220,12 @@ function fillSettings(includeName = true) {
   if (includeName) $("#player-name").value = preferences.player_name;
   $("#checker").checked = preferences.checker;
   $("#instance-vsync").checked = preferences.vertical_sync ?? true;
-  $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
   $("#daily-count").checked = preferences.daily_count ?? true;
   $("#analytics").checked = preferences.analytics === true;
   syncSendNothing();
   $("#graphics-api").value = preferences.graphics_api ?? "";
   fillLaunchSettings();
-  const channel = preferences.update_channel ?? "stable";
-  for (const radio of document.querySelectorAll("input[name=update-channel]"))
-    radio.checked = radio.value === channel;
   syncSegmented();
 }
 
@@ -358,7 +340,7 @@ function actionPending() {
 }
 
 function actionBusy() {
-  return actionPending() || state?.update.phase === "installing";
+  return actionPending();
 }
 
 function currentVersion() {
@@ -493,115 +475,28 @@ function updateSession() {
   });
   renderSessionNotice(session);
   maybeShowCrash();
-  renderUpdate();
+  renderVersion();
   for (const input of settingInputs()) {
     const devOnly = ["player-name", "checker"].includes(
       input.id,
     );
     input.disabled =
       pending !== null ||
-      state.update.phase === "installing" ||
       (devOnly && !state.account?.dev_build);
   }
   syncSegmented();
 }
 
-function percent(update) {
-  return update.total
-    ? Math.min(100, Math.floor((update.downloaded / update.total) * 100))
-    : null;
-}
-
-function updateText(update) {
-  switch (update.phase) {
-    case "checking":
-      return "Checking…";
-    case "up_to_date":
-      return "Up to date";
-    case "available":
-      return `${update.version} available`;
-    case "downloading": {
-      const done = percent(update);
-      if (done === 100) return "Verifying…";
-      return done === null ? "Downloading…" : `Downloading ${done}%`;
-    }
-    case "ready":
-      if (state.preferences.auto_update)
-        return state.session.running || pending === "launch"
-          ? "After game closes"
-          : "Restarting shortly…";
-      return `${update.version} ready`;
-    case "installing":
-      return "Installing…";
-    case "failed":
-      return update.message;
-    default:
-      return "";
-  }
-}
-
 function environment(version) {
   if (state.account?.dev_build)
-    return ["DEV", "Dev build: no sign-in needed, no updates"];
+    return ["DEV", "Dev build: no sign-in needed"];
   if (/^0\.|-/.test(version)) return ["BETA", "Beta build"];
   return null;
 }
 
-function renderUpdatePill(update) {
-  const now = Date.now();
-  upToDateSince = trackUpToDate(upToDateSince, update.phase, now);
-  const view = statusView(update, {
-    auto: state.preferences.auto_update,
-    running: state.session.running,
-    upToDateSince,
-    now,
-  });
-  const pill = $("#update-pill");
-  pill.hidden = view.kind === "hidden";
-  pill.dataset.kind = view.kind;
-  pill.title = view.title;
-  if ($("#update-pill-text").textContent !== view.text)
-    $("#update-pill-text").textContent = view.text;
-  const bar = $("#update-pill-bar");
-  bar.hidden = view.kind !== "downloading";
-  if (view.progress === null) bar.setAttribute("data-indeterminate", "");
-  else bar.removeAttribute("data-indeterminate");
-  bar.firstElementChild.style.width = view.progress === null ? "" : `${view.progress}%`;
-  const button = $("#update-pill-action");
-  pillAction = view.action?.id ?? null;
-  button.hidden = !view.action;
-  if (view.action) {
-    button.textContent = view.action.label;
-    button.disabled = view.action.disabled || actionBusy();
-    button.title = view.action.title;
-  }
-  clearTimeout(upToDateTimer);
-  if (view.kind === "up_to_date")
-    upToDateTimer = setTimeout(
-      renderUpdate,
-      Math.max(0, upToDateSince + UP_TO_DATE_MS - now) + 50,
-    );
-}
-
-$("#update-pill-action").addEventListener("click", () => {
-  if (!pillAction) return;
-  const name = pillAction === "restart" ? "install" : "check";
-  run(name, ACTION_COMMANDS[pillAction]);
-});
-
-if (!preview) {
-  window.__TAURI__?.event?.listen?.("update-status", (event) => {
-    if (!state || !event.payload) return;
-    updateEvents += 1;
-    state.update = event.payload;
-    renderUpdate();
-  });
-}
-
-function renderUpdate() {
-  const update = state?.update;
-  if (!update) return;
-  const version = update.current_version;
+function renderVersion() {
+  const version = state?.launcher_version;
+  if (!version) return;
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Rupture Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
@@ -612,52 +507,9 @@ function renderUpdate() {
     $("#env-badge").title = badge[1];
     $("#env-badge").dataset.kind = badge[0].toLowerCase();
   }
-  for (const element of document.querySelectorAll(
-    "#update-section, [data-updates]",
-  ))
-    element.hidden = !update.enabled;
-  if (!update.enabled && $("#settings-updates").classList.contains("current"))
-    showSettingsSection("settings-game");
-  const phase =
-    pending === "install"
-      ? "installing"
-      : pending === "check"
-        ? "checking"
-        : update.phase;
-  renderUpdatePill({ ...update, phase });
-  if (!update.enabled) return;
-  $("#update-version").textContent = version;
-  const status = $("#update-status");
-  const detail = updateText({ ...update, phase });
-  if (status.textContent !== detail) status.textContent = detail;
-  status.title = detail;
-  status.classList.toggle("error", phase === "failed");
-  const ready = phase === "ready";
-  const running = state.session.running;
-  const auto = state.preferences.auto_update;
-  const manualRestart = ready && !auto;
-  $("#check-updates").hidden = manualRestart;
-  $("#check-updates").disabled =
-    actionBusy() || ready || phase === "checking" || phase === "downloading";
-  $("#restart-update").hidden = !manualRestart;
-  $("#restart-update").disabled = actionBusy() || running;
-  $("#restart-update").title = running ? "Close the game first." : "";
-  let message = null;
-  if (document.body.dataset.page !== "settings") {
-    if (ready && auto && !running && pending !== "launch")
-      message = `Update ${update.version} ready. Restarting shortly…`;
-    if (phase === "installing")
-      message = "Installing update. Rupture Launcher will reopen.";
-  }
-  if (message !== updateNotice) {
-    updateNotice = message;
-    if (message) notify(message, 8000);
-  }
 }
 
 const BUSY_BUTTONS = {
-  check: "#check-updates",
-  install: "#restart-update",
   stop: "#stop",
   cancel: "#files-cancel",
 };
@@ -698,12 +550,6 @@ async function run(name, command, args, done) {
   }
 }
 
-$("#check-updates").addEventListener("click", () =>
-  run("check", "check_for_updates"),
-);
-$("#restart-update").addEventListener("click", () =>
-  run("install", "install_update"),
-);
 
 function popover(button, panel, allowed = () => true) {
   const items = () => [
@@ -2270,7 +2116,7 @@ function saveSettings(patch, label) {
 }
 
 // One switch for everything the game may send on its own (wishlist: "one visible switch to turn off all
-// telemetry"). Update checks and the beta access check are not telemetry and stay as they are.
+// telemetry"). The beta access check is not telemetry and stays as it is.
 const SEND_NOTHING = { crash_reports: false, daily_count: false, analytics: false };
 function syncSendNothing() {
   if (!state) return;
@@ -2289,7 +2135,6 @@ $("#send-nothing").addEventListener("click", () =>
 const settings = {
   checker: ["checker", "checker textures"],
   "instance-vsync": ["vertical_sync", "vertical sync"],
-  "auto-update": ["auto_update", "automatic updates"],
   "crash-reports": ["crash_reports", "crash reports"],
   "daily-count": ["daily_count", "the player count"],
   analytics: ["analytics", "usage statistics and benchmark results"],
@@ -2308,12 +2153,6 @@ for (const [id, key, label, read] of [
   control.addEventListener("change", () =>
     saveSetting(key, read(control.value), label),
   );
-}
-for (const radio of document.querySelectorAll("input[name=update-channel]")) {
-  radio.addEventListener("change", () => {
-    if (radio.checked)
-      saveSetting("update_channel", radio.value, "the update channel");
-  });
 }
 
 const playerName = $("#player-name");
@@ -2528,17 +2367,8 @@ async function refresh() {
   if (preview || actionPending() || polling) return;
   polling = true;
   const version = stateVersion;
-  const eventsBefore = updateEvents;
-  const presentedUpdate =
-    !document.hidden &&
-    !$("dialog[open]") &&
-    !state.session.running &&
-    state.preferences.auto_update &&
-    state.update.phase === "ready"
-      ? state.update.version
-      : null;
   try {
-    const fresh = await invoke("get_state", { presentedUpdate });
+    const fresh = await invoke("get_state");
     if (actionPending() || version !== stateVersion) return;
     // Re-rendering an unchanged state still relayouts and repaints the page every poll.
     const snapshot = JSON.stringify(fresh);
@@ -2546,7 +2376,6 @@ async function refresh() {
     lastPoll = snapshot;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
-    if (eventsBefore === updateEvents) state.update = fresh.update;
     state.account = fresh.account;
     const wasRunning = quickSetupRunning();
     state.quick_setup = fresh.quick_setup;
@@ -2617,30 +2446,10 @@ function previewGameFiles(mode) {
   return { ready: true, present: true, progress: { state: "idle" } };
 }
 
-function previewUpdate() {
-  const phase = previewOptions.get("update");
-  const view = {
-    enabled: Boolean(phase),
-    can_install: !previewOptions.has("portable"),
-    current_version: "0.1.4",
-    phase: phase ?? "idle",
-  };
-  if (["available", "ready", "installing"].includes(phase))
-    return { ...view, version: "0.1.5" };
-  if (phase === "downloading")
-    return { ...view, version: "0.1.5", downloaded: 47185920, total: 104857600 };
-  if (phase === "failed")
-    return { ...view, message: "Could not reach the update server." };
-  return view;
-}
-
 function previewState() {
   const session = previewOptions.get("session");
   return {
-    preferences: {
-      ...structuredClone(defaults),
-      auto_update: previewOptions.get("autoupdate") !== "off",
-    },
+    preferences: structuredClone(defaults),
     catalogue: previewCatalogue,
     client_available: true,
     session: {
@@ -2658,7 +2467,7 @@ function previewState() {
       apis: ["vulkan", "gl"],
       targets: [240, 500, 1000],
     },
-    update: previewUpdate(),
+    launcher_version: "0.1.4",
     account: {
       available: true,
       dev_build: previewOptions.has("dev"),
@@ -3266,8 +3075,6 @@ try {
   startImport();
   if (state.preferences.analytics == null) consent.showModal();
   else continueFirstRun();
-  if (state.updated_to)
-    notify(`Updated to Rupture Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();

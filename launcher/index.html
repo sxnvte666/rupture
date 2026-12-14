@@ -401,7 +401,6 @@
             <a href="#settings-game" data-section="settings-game"><span data-icon="gamepad"></span><span>Game</span></a>
             <a href="#settings-performance" data-section="settings-performance"><span data-icon="bolt"></span><span>Performance</span></a>
             <a href="#settings-privacy" data-section="settings-privacy"><span data-icon="shield"></span><span>Privacy</span></a>
-            <a href="#settings-updates" data-section="settings-updates" data-updates hidden><span data-icon="download"></span><span>Updates</span></a>
             <a href="#settings-import" data-section="settings-import"><span data-icon="swap"></span><span>Import</span></a>
             <a href="#settings-about" data-section="settings-about"><span data-icon="info"></span><span>About</span></a>
           </nav>
@@ -489,10 +488,6 @@
                   <p class="data-intro">No ads. We never sell player data. This is the full list.</p>
                   <dl>
                     <div>
-                      <dt>Update check</dt>
-                      <dd>Your update channel, OS, CPU type and launcher version, to updates.makoclient.com, and a download of the changed files. Only with Automatic updates on, or when you press Check for updates.</dd>
-                    </div>
-                    <div>
                       <dt>Crash reports</dt>
                       <dd>Version, OS, graphics card, error text and backtrace, to telemetry.makoclient.com. On by default. No name, account or install ID. You can turn them off above.</dd>
                     </div>
@@ -517,30 +512,6 @@
                       <dd>The game talks to the servers you choose. Nothing goes through us.</dd>
                     </div>
                   </dl>
-                </div>
-              </section>
-              <section class="settings-section" id="settings-updates" aria-labelledby="updates-heading" data-updates hidden>
-                <h2 id="updates-heading">Updates</h2>
-                <div class="settings-box">
-                  <label class="row" for="auto-update">
-                    <span class="row-name">Automatic updates<button class="info-tip" type="button" aria-label="More about automatic updates" aria-expanded="false" data-info="Checks for a new launcher and game version in the background. It installs the update when the game is closed. Turn it off to update only when you press Check for updates."><span data-icon="info"></span></button></span>
-                    <input type="checkbox" id="auto-update" />
-                  </label>
-                  <div class="row" role="radiogroup" aria-labelledby="update-channel-name">
-                    <span class="row-name" id="update-channel-name">Update channel<button class="info-tip" type="button" aria-label="More about the update channel" aria-expanded="false" data-info="Stable gets releases that are already tested. Experimental gets new features first, but may have more bugs. Switching never installs an older version."><span data-icon="info"></span></button></span>
-                    <div class="segmented">
-                      <label><input type="radio" name="update-channel" value="stable" /><span>Stable</span></label>
-                      <label><input type="radio" name="update-channel" value="experimental" /><span>Experimental</span></label>
-                    </div>
-                  </div>
-                  <div class="row" id="update-section" hidden>
-                    <span class="row-name"><span>Rupture Launcher <span id="update-version">0.1.0</span></span></span>
-                    <span class="row-actions">
-                      <small id="update-status" role="status"></small>
-                      <button class="btn" id="check-updates" type="button">Check for updates</button>
-                      <button class="btn accent" id="restart-update" type="button" hidden>Restart to update</button>
-                    </span>
-                  </div>
                 </div>
               </section>
             </form>
@@ -572,11 +543,6 @@
     <footer>
       <div class="footer-left">
         <span id="footer-version">Rupture Launcher 0.1.0</span>
-        <div id="update-pill" class="update-pill" role="status" hidden>
-          <span id="update-pill-text"></span>
-          <div class="update-bar" id="update-pill-bar" hidden><i></i></div>
-          <button class="update-pill-action" id="update-pill-action" type="button" hidden></button>
-        </div>
       </div>
       <span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
@@ -650,7 +616,6 @@
         <li>Title screen with an in-game multiplayer server browser.</li>
         <li>Direct connect and saved servers for Minecraft 1.8.9.</li>
         <li>Player name and display settings saved between sessions.</li>
-        <li>Automatic updates with Stable and Experimental channels.</li>
         <li>Microsoft sign-in with the device code at microsoft.com/link.</li>
       </ul>
       <p class="field-help">

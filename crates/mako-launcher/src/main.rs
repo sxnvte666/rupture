@@ -2,24 +2,21 @@
 
 #[cfg(test)]
 mod acl_tests;
-mod tauri_update;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
 
 use account::Accounts;
 use anyhow::{Context, Result};
 use mako_launcher_core::{
-    account, client_binary, crash, delta, download, import, keychain, link, mods, packs, peakstone,
-    preferences, process, quick_setup, servers, update, version_art, versions,
+    account, client_binary, crash, download, import, keychain, link, mods, packs, peakstone,
+    preferences, process, quick_setup, servers, version_art, versions,
 };
 use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
-use update::Updates;
+use tauri::{Manager, State};
 
 struct Launcher {
     preferences: Preferences,
@@ -27,11 +24,10 @@ struct Launcher {
     client_path: PathBuf,
     log_path: PathBuf,
     warning: Option<String>,
-    updated_to: Option<String>,
+    version: String,
     process: ClientProcess,
     launch_in_progress: bool,
     import_in_progress: bool,
-    updates: Arc<Updates>,
     accounts: Arc<Accounts>,
     quick_setup: Arc<quick_setup::QuickSetup>,
     downloader: Arc<download::VersionInstaller>,
@@ -70,8 +66,7 @@ struct Snapshot {
     client_available: bool,
     session: Session,
     warning: Option<String>,
-    updated_to: Option<String>,
-    update: update::View,
+    launcher_version: String,
     account: account::View,
     quick_setup: QuickSetupView,
     game_files: GameFilesView,
@@ -117,8 +112,7 @@ impl Launcher {
             client_available: self.client_path.is_file(),
             session: self.process.status()?,
             warning: self.warning.clone(),
-            updated_to: self.updated_to.clone(),
-            update: self.updates.view(),
+            launcher_version: self.version.clone(),
             account: self.accounts.view(),
             quick_setup: QuickSetupView {
                 progress: self.quick_setup.progress(),
@@ -188,14 +182,8 @@ fn with_launcher<T>(
 }
 
 #[tauri::command]
-fn get_state(state: State<'_, Mutex<Launcher>>, presented_update: Option<String>) -> CommandResult {
-    with_launcher(state, |launcher| {
-        if let Some(version) = presented_update {
-            launcher.updates.acknowledge_ready(&version);
-        }
-        launcher.updates.confirm_start();
-        launcher.snapshot()
-    })
+fn get_state(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, Launcher::snapshot)
 }
 
 #[tauri::command]
@@ -205,16 +193,10 @@ fn save_preferences(
 ) -> CommandResult {
     preferences.keep_dev_only(account::DEV_BUILD);
     with_launcher(state, |launcher| {
-        if launcher.updates.installing() {
-            anyhow::bail!("Wait for the launcher update to finish.");
-        }
         if launcher.preferences.safe_mode && !preferences.safe_mode {
             preferences.leave_safe_mode();
         }
         preferences::save(&launcher.config_path, &preferences)?;
-        if launcher.preferences.update_channel != preferences.update_channel {
-            launcher.updates = Arc::new(launcher.updates.for_channel_change());
-        }
         launcher.preferences = preferences;
         launcher.warning = None;
         launcher.snapshot()
@@ -552,9 +534,6 @@ async fn start_client(
     start: process::Start,
 ) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
-        if launcher.updates.installing() {
-            anyhow::bail!("Wait for the launcher update to finish.");
-        }
         if launcher.launch_in_progress || launcher.process.status()?.running {
             anyhow::bail!("The client is already starting or running.");
         }
@@ -902,59 +881,6 @@ async fn import_hint_mark(state: mako_import::HintState) -> std::result::Result<
     run_import(move || import::mark_hint(state)).await
 }
 
-fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool) -> bool {
-    let updates = launcher.updates.clone();
-    if !updates.begin_check() {
-        return false;
-    }
-    let channel = launcher.preferences.update_channel;
-    let auto_update = launcher.preferences.auto_update;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tauri_update::run_check(&app, &updates, channel, auto_update, manual).await;
-    });
-    true
-}
-
-#[tauri::command]
-fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    with_launcher(state, |launcher| {
-        start_update_check(&app, launcher, true);
-        launcher.snapshot()
-    })
-}
-
-fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()> {
-    let running = launcher.launch_in_progress || launcher.process.status()?.running;
-    let updates = launcher.updates.clone();
-    let staged = updates.begin_install(running).map_err(anyhow::Error::msg)?;
-    let marker = launcher.config_path.with_file_name(update::INSTALL_MARKER);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(update::INSTALL_HANDOFF_DELAY).await;
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            let launcher = std::env::current_exe().map_err(|error| error.to_string())?;
-            staged.install(&marker, &launcher)
-        })
-        .await;
-        match installed {
-            Ok(Ok(update::Installed::Restart)) => app.restart(),
-            Ok(Ok(update::Installed::HandedOff)) => app.exit(0),
-            Ok(Err(message)) => updates.fail(message),
-            Err(_) => updates.fail("Could not start the update installer.".into()),
-        }
-    });
-    Ok(())
-}
-
-#[tauri::command]
-fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    with_launcher(state, |launcher| {
-        install_staged(&app, launcher)?;
-        launcher.snapshot()
-    })
-}
-
 #[tauri::command]
 fn download_version(state: State<'_, Mutex<Launcher>>, version_id: String) -> CommandResult {
     with_launcher(state, |launcher| {
@@ -968,85 +894,8 @@ fn download_version(state: State<'_, Mutex<Launcher>>, version_id: String) -> Co
     })
 }
 
-fn update_settings(app: &tauri::App) -> Option<update::Settings> {
-    if account::DEV_BUILD {
-        return None;
-    }
-    let allow_insecure = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|config| config.get("dangerousInsecureTransportProtocol"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    match update::Settings::parse(
-        option_env!("MAKO_UPDATE_ENDPOINT"),
-        option_env!("MAKO_UPDATE_PUBKEY"),
-        allow_insecure,
-    ) {
-        Ok(settings) => settings,
-        Err(error) => {
-            eprintln!("Updates are off: {error}");
-            None
-        }
-    }
-}
-
-fn spawn_update_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut last_check: Option<Instant> = None;
-        let mut last_updates = Weak::new();
-        let mut ready_since = None;
-        loop {
-            {
-                let state = app.state::<Mutex<Launcher>>();
-                let Ok(mut launcher) = state.lock() else {
-                    break;
-                };
-                let active_updates = Arc::downgrade(&launcher.updates);
-                if !Weak::ptr_eq(&last_updates, &active_updates) {
-                    last_check = None;
-                    ready_since = None;
-                    last_updates = active_updates;
-                }
-                let auto = launcher.preferences.auto_update;
-                let notice_shown = launcher.updates.ready_notice_shown();
-                let game_busy = launcher.launch_in_progress
-                    || (auto
-                        && notice_shown
-                        && launcher.process.status().map_or(true, |s| s.running));
-                let now = Instant::now();
-                if update::auto_install_due(auto, notice_shown, game_busy, now, &mut ready_since) {
-                    last_check = Some(now);
-                    if let Err(error) = install_staged(&app, &mut launcher) {
-                        eprintln!("Automatic update failed: {error:#}");
-                    }
-                }
-                if update::check_due(
-                    auto,
-                    last_check.map(|at| now.duration_since(at)),
-                    launcher.updates.failed(),
-                ) && start_update_check(&app, &launcher, false)
-                {
-                    last_check = Some(now);
-                }
-            }
-            tokio::time::sleep(update::SCHEDULER_TICK).await;
-        }
-    });
-}
-
 fn main() -> Result<()> {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let Some(helper) = delta::Helper::from_args(&args) {
-        if let Err(error) = helper.run() {
-            eprintln!("The delta update helper failed: {error}");
-        }
-        return Ok(());
-    }
     tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::show_main_window(app);
         }))
@@ -1081,47 +930,6 @@ fn main() -> Result<()> {
             };
             let minecraft_dir = config_path.with_file_name("minecraft");
             import::set_launcher_minecraft_dir(minecraft_dir.clone());
-            let settings = update_settings(app);
-            let current_version = app.package_info().version.to_string();
-            let updated_to = update::take_install_confirmation(
-                &config_path.with_file_name(update::INSTALL_MARKER),
-                &current_version,
-            );
-            let kind = tauri_update::install_kind(tauri::utils::platform::bundle_type());
-            let can_self_update =
-                update::can_self_update(kind, std::env::var_os("APPIMAGE").is_some());
-            let delta_dir =
-                update::delta_install_dir(kind, can_self_update, &std::env::current_exe()?);
-            if let Some(dir) = &delta_dir {
-                match delta::resume(dir, &current_version) {
-                    Ok(delta::Resumed::Busy) => std::process::exit(0),
-                    Ok(delta::Resumed::RollBack) => {
-                        let launcher = std::env::current_exe()?;
-                        match delta::hand_off(dir, &launcher, delta::HelperMode::RollBack) {
-                            Ok(()) => std::process::exit(0),
-                            Err(error) => {
-                                eprintln!("Could not start the delta rollback helper: {error}");
-                                match delta::roll_back(dir) {
-                                    Ok(files) => eprintln!("Undid an unfinished delta update ({} files).", files.len()),
-                                    Err(error) => eprintln!("Could not undo the delta update: {error}"),
-                                }
-                                app.handle().restart();
-                            }
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("Could not check the last delta update: {error}"),
-                }
-            }
-            let updates = Arc::new(
-                Updates::new(settings, can_self_update, current_version)
-                    .with_delta_dir(delta_dir),
-            );
-            let update_events = app.handle().clone();
-            updates.set_emitter(Box::new(move |view| {
-                let _ = update_events.emit("update-status", view);
-            }));
-            let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(
                     option_env!("MAKO_MSA_CLIENT_ID"),
@@ -1140,12 +948,11 @@ fn main() -> Result<()> {
                 client_path,
                 log_path: log_directory.join("client.log"),
                 warning,
-                updated_to,
+                version: app.package_info().version.to_string(),
                 process: ClientProcess::with_crash_dir(crash::reports_dir())
                     .with_exit_notes(crash::client_dir().map(|dir| dir.join("telemetry"))),
                 launch_in_progress: false,
                 import_in_progress: false,
-                updates,
                 accounts: accounts.clone(),
                 quick_setup: Arc::default(),
                 downloader: Arc::default(),
@@ -1154,9 +961,6 @@ fn main() -> Result<()> {
                 game_files_present: false,
                 game_files_for: String::new(),
             }));
-            if updates_enabled {
-                spawn_update_scheduler(app.handle().clone());
-            }
             accounts.restore();
             Ok(())
         })
@@ -1170,7 +974,7 @@ fn main() -> Result<()> {
                 std::thread::spawn(move || accounts.warm_session());
             }
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, pack_search, install_pack, remove_pack, pack_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, pack_search, install_pack, remove_pack, pack_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .build(tauri::generate_context!())
         .context("Could not start Mako launcher.")?
         .run(|app, event| {

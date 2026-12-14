@@ -2313,14 +2313,6 @@ input[type="checkbox"]:disabled {
   cursor: default;
   opacity: 0.45;
 }
-#update-status {
-  max-width: 14rem;
-  color: var(--soft);
-  font-size: 0.8125rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .btn {
   display: inline-flex;
   align-items: center;
@@ -2377,9 +2369,6 @@ input[type="checkbox"]:disabled {
   width: 1rem;
   height: 1rem;
 }
-#update-status.error {
-  color: var(--bad);
-}
 
 footer {
   flex: none;
@@ -2399,89 +2388,6 @@ footer {
   gap: 1rem;
   min-width: 0;
 }
-.update-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  color: var(--soft);
-}
-.update-pill[hidden],
-.update-bar[hidden],
-.update-pill-action[hidden] {
-  display: none;
-}
-.update-pill::before {
-  content: "";
-  flex: none;
-  width: 0.4375rem;
-  height: 0.4375rem;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.update-pill[data-kind="up_to_date"]::before,
-.update-pill[data-kind="ready"]::before {
-  background: var(--good);
-}
-.update-pill[data-kind="available"]::before,
-.update-pill[data-kind="downloading"]::before,
-.update-pill[data-kind="installing"]::before {
-  background: var(--accent-bright);
-}
-.update-pill[data-kind="failed"] {
-  color: var(--bad);
-}
-.update-pill[data-kind="failed"]::before {
-  background: var(--bad);
-}
-.update-pill[data-kind="offline"] {
-  color: var(--muted);
-}
-.update-bar {
-  flex: none;
-  width: 6rem;
-  height: 0.25rem;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--surface-3);
-}
-.update-bar i {
-  display: block;
-  width: 0;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 0.2s linear;
-}
-.update-bar[data-indeterminate] i {
-  width: 40%;
-  animation: update-slide 1.2s ease-in-out infinite alternate;
-}
-@keyframes update-slide {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(150%);
-  }
-}
-.update-pill-action {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent-bright);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.update-pill-action:hover:not(:disabled) {
-  color: var(--text);
-}
-.update-pill-action:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
 dialog {
   width: min(33rem, calc(100vw - 48px));
   max-height: calc(100vh - 48px);

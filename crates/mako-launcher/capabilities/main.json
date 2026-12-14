@@ -40,8 +40,6 @@
     "allow-read-client-log",
     "allow-read-crash-report",
     "allow-open-crash-report",
-    "allow-check-for-updates",
-    "allow-install-update",
     "allow-ensure-game-files",
     "allow-download-version",
     "allow-cancel-download",

@@ -1,103 +1,87 @@
 > [!WARNING]
-> "Rupture" is a fork of Mako Client, It's a tweaked "my version" of the client. 98% of the development is AI Made, use the original one, it will be a lot better.
-> If you don`t mind that this is "vibe-coded" you're free to use it ^^
+> "Rupture" is a fork of [Mako Client](https://github.com/makoclient/makoclient), it's a tweaked "my version" of the client. 98% of the development is AI made, use the original one, it will be a lot better.
+> If you don't mind that this is "vibe-coded" you're free to use it ^^
 
-
-<p align="center">
-  <img src="web/assets/mako-logo-512.png" alt="Mako Client" width="120">
-</p>
-
-<h1 align="center">Mako Client</h1>
+<h1 align="center">R U P T U R E</h1>
 
 <p align="center">
-  A free, open-source PvP client for Minecraft: Java Edition 1.8.9, written in Rust from scratch.<br>
-  <a href="https://makoclient.com">Website</a> ·
-  <a href="https://github.com/makoclient/makoclient/releases">Download</a> ·
-  <a href="https://discord.gg/nRaSdfs26F">Discord</a> ·
+  <b>Mako Client, but red, sharper, and with the shop ripped out.</b><br>
+  1.8.9 PvP client · pure Rust · no JVM, no ads, no coins<br><br>
+  <a href="https://github.com/makoclient/makoclient">the real deal (Mako)</a> ·
   <a href="LICENSE">GPL-3.0</a>
 </p>
 
 <p align="center">
-  <img src="web/assets/menu/title-mako.webp" alt="Mako Client title screen" width="720">
+  <img src="docs/images/rupture/title.webp" alt="Rupture title screen" width="760">
 </p>
 
-Mako is its own engine, not a mod for the Java game. It joins 1.8.9 servers (offline mode and Microsoft accounts), has a singleplayer world built into the client, and comes with its own launcher. Game assets are read at run time from your own Minecraft install; none are in this repository.
+## so what is this
 
-It is a beta. Expect bugs, and please [report them](https://github.com/makoclient/makoclient/issues).
+Mako is a Minecraft 1.8.9 PvP client written from scratch in Rust. It's its own engine, not a mod stuck on top of Java. It boots fast, movement and combat match vanilla tick for tick, and it has a built-in singleplayer world and its own launcher. Honestly, it slaps.
 
-## Showcase
+Rupture is me taking it home and repainting it. Every engine bit is Mako's work. I just changed how it looks and threw out the stuff I don't want. You bring your own Minecraft install (game assets are never in this repo).
 
-| Mod menu (Right Shift) | Launcher |
+## what I changed
+
+**🩸 The look.** Dark red everywhere: launcher, title screen, the Right Shift menu. Inter and Cormorant Garamond for in-game text, because it looks good.
+
+**🧹 Less junk.**
+- No store, no coins, no Mako capes or hats, no "Mako user" badge.
+- No self-updater. A Mako update can't overwrite your fork, and the launcher never pings an update server.
+
+**🧥 OptiFine capes.** People with an OptiFine cape show it. If they also have a real Minecraft cape, that one wins. Capes are cached for a day.
+
+**💨 Motion Blur v2.** Completely rewritten, the way the good modern blur mods do it.
+- *Velocity* (the default) works out from the depth buffer how each pixel moved since the last frame and smears along that path.
+- Flicks streak, a still camera stays crisp, and your hand and HUD never get blurred.
+- A streak is the same length at 60, 144 or 360 FPS.
+- Miss the old smeary feel? Switch to *Classic*.
+
+| Right Shift menu | Motion Blur v2, mid-flick |
 | --- | --- |
-| <img src="web/assets/menu/tour.gif" alt="Scrolling through the mod menu" width="420"> | <img src="docs/images/launcher-play.png" alt="Mako Launcher Play page" width="420"> |
-| **Themes and accent colours** | **HUD editor** |
-| <img src="web/assets/menu/theme.gif" alt="Switching mod menu themes" width="420"> | <img src="docs/images/mods-hud-editor.png" alt="Placing HUD mods in the editor" width="420"> |
+| <img src="docs/images/rupture/mods-menu.webp" alt="Rupture mod menu" width="420"> | <img src="docs/images/rupture/motion-blur.webp" alt="Velocity motion blur during a fast turn" width="420"> |
 
-- **Plays like vanilla 1.8.9.** Movement and combat are checked tick for tick against more than 1,400 scenes recorded with the real 1.8.9 client (`crates/mako-difftest`), and a Grim anticheat suite runs on every change that touches movement or combat.
-- **Fast.** No JVM: on our test laptop Mako reaches the main menu in about 1.7 seconds and uses about half the memory of a Java client. Side-by-side launch recordings are on [the website](https://makoclient.com/#speed).
-- **61 built-in mods**: keystrokes, CPS, FPS, armour and potion status, toggle sprint, freelook, zoom, a crosshair editor, themes and more. Every feature can be turned off by servers.
-- **Fair.** No reach, aim assist, autoclicker, X-ray or ESP, and no ads or third-party trackers.
-- **Mods from others** through [Peakstone](https://peakstone.app): Rust mods compiled to WebAssembly that run in a sandbox with declared permissions.
+**…and much more coming soon.** 👀
 
-## Download
+## read this before you get excited
 
-Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/makoclient/makoclient/releases). The launcher updates itself.
+- **No releases.** You build it yourself. Instructions are right below, it's two commands.
+- **Some data still goes to Mako.** Crash reports, the daily player count and (if you agree to it) usage stats still go to Mako's servers. You can switch them all off in the launcher (Settings → Privacy → Turn all off).
+- **Personal project.** No PRs, no support, no promises. If a bug isn't something I broke, report it to [Mako](https://github.com/makoclient/makoclient).
 
-Linux (x86_64, any distro): run this to install or update:
+## build it
+
+You need stable Rust (the version is pinned in `rust-toolchain.toml`). On Linux you also need the dev packages for `libxkbcommon`, `wayland`, ALSA, GTK 3, WebKitGTK 4.1 and OpenSSL. On Fedora:
 
 ```
-curl -fsSL https://makoclient.com/install.sh | sh
+sudo dnf install libxkbcommon-devel wayland-devel alsa-lib-devel gtk3-devel webkit2gtk4.1-devel openssl-devel
 ```
 
-It downloads the newest AppImage from Releases, checks its SHA-256 and adds Mako Launcher to your app menu. Only download Mako from makoclient.com or this repository.
-
-## What is in this repository
-
-| Path | What |
-| --- | --- |
-| `crates/mako-client` | The game client |
-| `crates/mako-launcher`, `launcher/` | The launcher (Tauri 2: Rust backend, HTML/JS front end) |
-| `crates/mako-protocol`, `mako-physics`, `mako-world`, `mako-render`, ... | Protocol 47, vanilla physics, world, renderer and the other engine parts |
-| `crates/mako-integrated-server` | The singleplayer world inside the client |
-| `crates/mako-difftest` | Differential tests against the real 1.8.9 client |
-| `tools/` | Oracle mods that record the real game, the Grim test harness, packaging scripts |
-| `web/` | The website |
-| `docs/` | Architecture, decisions and the vanilla checklist |
-
-## Build from source
-
-Rust stable (`rust-toolchain.toml`). On Linux you need `libxkbcommon`, `wayland`, ALSA, GTK 3, WebKitGTK 4.1 and OpenSSL development packages (Fedora: `libxkbcommon-devel wayland-devel alsa-lib-devel gtk3-devel webkit2gtk4.1-devel openssl-devel`).
-
-To play, build both programs in release mode and start the launcher (it looks for `mako-client` next to itself, so build the client too):
+Build the game and the launcher, then start the launcher:
 
 ```
 cargo build --release -p mako-client -p mako-launcher
 ./target/release/mako-launcher
 ```
 
-Sign in and press Play once: the launcher downloads the Minecraft 1.8.9 files from Mojang and starts the client with your account. A plain `cargo run` is a development build. It is much slower, and started without the launcher it has no account (online servers refuse it) and, until the launcher has run once, no Minecraft textures.
+Sign in with Microsoft and hit Play. The first run downloads the 1.8.9 files from Mojang. Want the launcher to start a different client build? Point `MAKO_CLIENT_PATH` at it.
 
-For development:
+Messing with the code:
 
 ```
-cargo build -p mako-client -p mako-launcher
-cargo run -p mako-launcher                                 # the launcher
-cargo run -p mako-client                                   # the client alone, offline, title screen
-cargo run -p mako-client -- --connect localhost:25565 --name Steve
+cargo run -p mako-launcher                                   # launcher
+cargo run -p mako-client                                     # client alone, offline
+cargo run -p mako-client -- --screenshot out.png --scene title --size 1600x900
 ```
 
-GNOME app menu entry: `python tools/install-launcher.py` (`--release` for optimized binaries). Tests: `cargo test --workspace`; the `mako-difftest` comparisons need a Java 17+ JDK on `PATH`. Launcher details: [launcher/README.md](launcher/README.md). Architecture: [docs/03-architecture.md](docs/03-architecture.md).
+The layout, commands and gotchas are in [AGENTS.md](AGENTS.md). How the engine fits together is in [docs/03-architecture.md](docs/03-architecture.md).
 
-## Contributing
+## credits
 
-Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Using AI tools is fine, as long as you say so in the pull request, review what they wrote and run the checks yourself.
+All the hard stuff (the engine, physics, netcode and renderer) is [Mako Client](https://github.com/makoclient/makoclient) and [its contributors](https://github.com/makoclient/makoclient/graphs/contributors). Go star them. Rupture is a paint job and a few mods on top.
 
-## Contributors
+## license
 
-Everyone who helped is in the [contributors list](https://github.com/makoclient/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
+[GPL-3.0](LICENSE), same as Mako. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## License
-
-[GPL-3.0](LICENSE). Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-Mako Client is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

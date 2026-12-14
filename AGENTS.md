@@ -33,7 +33,7 @@ Internal deps come from each `Cargo.toml` and include dev-dependencies. Lower la
 | `mako-particles` | Particle simulation and render batch | physics, protocol, render, world |
 | `mako-integrated-server` | Singleplayer and test server, terrain generation, saves | physics(-v774), protocol, world(-v774) |
 | `mako-client` | Game binary: window, input, game loop; ties it all together | nearly every crate above |
-| `mako-launcher-core` | Launcher backend with no UI toolkit (accounts, updates, runner) | assets, auth, import, mods, peakstone, protocol, sysmem |
+| `mako-launcher-core` | Launcher backend with no UI toolkit (accounts, runner) | assets, auth, import, mods, peakstone, protocol, sysmem |
 | `mako-launcher` | Tauri UI over `mako-launcher-core` | launcher-core, assets, auth, import, peakstone, sysmem |
 | `mako-difftest` | Differential tests against the real 1.8.9 Java client | most engine crates |
 | `mako-bench` | Render and world benchmarks | physics, protocol, render, world |
@@ -49,7 +49,7 @@ cargo fmt --all --check                                                         
 cargo test -p mako-protocol                                                      # passes (303 tests)
 cargo test -p mako-client -p mako-auth -p mako-assets                            # passes (1871 + 61 + 106, 9 ignored)
 MAKO_MINECRAFT_DIR="$HOME/.config/eu.makomc.launcher/minecraft" cargo test -p mako-difftest   # all pass (36, 2 ignored) with the launcher-downloaded jar
-(cd launcher && node --test)                                                     # passes (62 tests, launcher JS)
+(cd launcher && node --test)                                                     # passes (53 tests, launcher JS)
 cargo check -p mako-launcher                                                     # failed before WebKitGTK 4.1 was installed; not re-run since
 ```
 

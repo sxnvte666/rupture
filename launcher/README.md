@@ -45,7 +45,7 @@ Artwork and icons are our own. Tektur (brand font) and Poppins (body) are self-h
 
 ## Updates
 
-Signed self-updates (Windows NSIS install, Linux AppImage) are built in but off unless `MAKO_UPDATE_ENDPOINT` and `MAKO_UPDATE_PUBKEY` are set at build time. With Automatic updates on, the launcher shows download progress and a restart notice before installing when the game is closed. The reopened launcher confirms the new version. With Automatic updates off, use Check for updates and Restart to update. Other installs show when a newer version exists. Release steps, keys, rollback and the local end-to-end test (`python tools/test-launcher-updates.py`) are in [docs/launcher.md](../docs/launcher.md#updates-2026-11-10).
+Rupture has no self-updater: it was removed so a Mako update can never replace the fork. Update by pulling and rebuilding.
 
 ## Native UI verification
 

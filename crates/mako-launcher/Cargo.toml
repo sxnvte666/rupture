@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = "2.12.5"
 tauri-plugin-single-instance = "2.5.5"
-tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "zip"] }
 tokio = { version = "1", features = ["time"] }
 
 # Ends the launcher window's web process while the game runs (window::MainWindow::close); WebKitGTK otherwise keeps

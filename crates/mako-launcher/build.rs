@@ -33,8 +33,6 @@ const COMMANDS: &[&str] = &[
     "read_client_log",
     "read_crash_report",
     "open_crash_report",
-    "check_for_updates",
-    "install_update",
     "ensure_game_files",
     "download_version",
     "cancel_download",

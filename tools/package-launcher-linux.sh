@@ -5,7 +5,7 @@
 #              MAKO_UPDATE_ENDPOINT (https URL of latest.json), MAKO_UPDATE_PUBKEY (public key text).
 #              Without them it uses ~/.mako/mako-update.key, ~/.mako/mako-update.key.pub and the stable channel.
 # Optional: --config-extra FILE  extra Tauri config merged last, and --skip-manifest (both used by
-#           tools/test-launcher-updates.py, which builds against a local http server).
+#           a local http server).
 #           --unsigned  build a plain AppImage without updater signing or self-update. Needs no environment.
 # Releases: the Linux release workflow builds signed AppImages with the Linux-only update key (GitHub
 # environment linux-release, public half tools/linux-update.key.pub) and the GitHub release feed as endpoint.

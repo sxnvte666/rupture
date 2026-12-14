@@ -10,7 +10,6 @@ use crate::account::DEV_BUILD;
 use crate::mods::{self, ModKey};
 use crate::quick_setup::Mode;
 use crate::servers;
-use crate::update::Channel;
 use crate::versions;
 
 const MAX_CONFIG_BYTES: u64 = 65536;
@@ -53,8 +52,6 @@ pub struct Recovery {
 pub struct Preferences {
     pub player_name: String,
     pub checker: bool,
-    pub auto_update: bool,
-    pub update_channel: Channel,
     pub game_version: String,
     pub enabled_mods: Vec<ModKey>,
     pub analytics: Option<bool>,
@@ -78,8 +75,6 @@ impl Default for Preferences {
         Self {
             player_name: "MakoDev".into(),
             checker: false,
-            auto_update: true,
-            update_channel: Channel::Stable,
             game_version: versions::DEFAULT.into(),
             enabled_mods: Vec::new(),
             analytics: None,
@@ -324,24 +319,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_updates_default_on_and_persist() -> Result<()> {
-        assert!(Preferences::default().auto_update);
-        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
-        assert!(old.auto_update);
-        assert_eq!(old.update_channel, Channel::Stable);
-        let beta: Preferences = serde_json::from_str(r#"{"update_channel":"experimental"}"#)?;
-        assert_eq!(beta.update_channel, Channel::Experimental);
-        assert!(serde_json::from_str::<Preferences>(r#"{"update_channel":"nightly"}"#).is_err());
-        let directory =
-            std::env::temp_dir().join(format!("mako-auto-update-{}", std::process::id()));
-        let path = directory.join("preferences.json");
-        let preferences = Preferences {
-            auto_update: false,
-            ..Preferences::default()
-        };
-        save(&path, &preferences)?;
-        assert!(!load(&path)?.auto_update);
-        fs::remove_dir_all(directory)?;
+    fn old_files_with_update_settings_still_load() -> Result<()> {
+        // The self-updater is gone; files saved by older launchers keep loading.
+        let old: Preferences = serde_json::from_str(
+            r#"{"player_name":"Jan1k","auto_update":false,"update_channel":"experimental"}"#,
+        )?;
+        assert_eq!(old.player_name, "Jan1k");
         Ok(())
     }
 
