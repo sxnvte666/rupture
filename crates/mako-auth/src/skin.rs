@@ -3,6 +3,9 @@ use serde::Deserialize;
 use crate::{Auth, AuthError, texture_hash, valid_name, valid_uuid};
 
 const TEXTURES: &str = "Minecraft textures";
+const OPTIFINE: &str = "the OptiFine cape server";
+// OptiFine serves capes over plain HTTP only.
+const OPTIFINE_CAPES: &str = "http://s.optifine.net/capes/";
 const PROFILES: &str = "the Mojang profile server";
 const TEXTURES_PROPERTY: &str = "textures";
 
@@ -35,6 +38,22 @@ impl Auth {
             });
         }
         Ok(reply.body)
+    }
+
+    /// The player's OptiFine cape PNG, or `None` when they have none.
+    pub fn fetch_optifine_cape(&self, name: &str) -> Result<Option<Vec<u8>>, AuthError> {
+        let url = optifine_cape_url(name).ok_or(AuthError::Unexpected(OPTIFINE))?;
+        let reply = self.send(self.http().get(url))?;
+        if reply.status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !reply.status.is_success() {
+            return Err(AuthError::Status {
+                service: OPTIFINE,
+                status: reply.status.as_u16(),
+            });
+        }
+        Ok(Some(reply.body))
     }
 
     pub fn profile_textures(&self, uuid: &str) -> Result<Option<String>, AuthError> {
@@ -83,11 +102,27 @@ impl Auth {
     }
 }
 
+/// Only real player names, so a name can never reach another path on the server.
+fn optifine_cape_url(name: &str) -> Option<String> {
+    valid_name(name).then(|| format!("{OPTIFINE_CAPES}{name}.png"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::microsoft::tests::auth;
     use crate::mock::MockServer;
+
+    #[test]
+    fn optifine_urls_accept_only_player_names() {
+        assert_eq!(
+            optifine_cape_url("Notch").as_deref(),
+            Some("http://s.optifine.net/capes/Notch.png")
+        );
+        for bad in ["../escape", "", "abcdefghijklmnopq", "a b", "name?x=1"] {
+            assert_eq!(optifine_cape_url(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn only_minecraft_texture_urls_are_fetched_over_the_configured_host() {

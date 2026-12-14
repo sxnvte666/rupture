@@ -40,8 +40,8 @@ pub use mobs::{
 };
 pub use pack::ResourcePack;
 pub use skin::{
-    CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
-    player_skin,
+    CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, optifine_cape,
+    player_cape, player_skin,
 };
 pub use store::AssetStore;
 pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT, SKULL_TEXTURE_AT};

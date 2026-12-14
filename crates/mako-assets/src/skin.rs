@@ -102,6 +102,35 @@ pub fn player_cape(bytes: &[u8]) -> Result<Image> {
     Ok(image)
 }
 
+/// An OptiFine cape as a standard 64x32 cape. OptiFine art sits in the top-left of a
+/// 64x32 * 2^n canvas and is often cropped (46x22, 92x44, ...), so pad to that canvas
+/// before sampling it down.
+pub fn optifine_cape(bytes: &[u8]) -> Result<Image> {
+    check_bytes(bytes)?;
+    let image = decode_png(bytes)?;
+    check_layout(&image)?;
+    let (mut canvas_w, mut canvas_h) = (CAPE_WIDTH, CAPE_HEIGHT);
+    while canvas_w < image.width || canvas_h < image.height {
+        canvas_w *= 2;
+        canvas_h *= 2;
+    }
+    let mut cape = Image {
+        width: CAPE_WIDTH,
+        height: CAPE_HEIGHT,
+        rgba: vec![0; (CAPE_WIDTH * CAPE_HEIGHT * 4) as usize],
+    };
+    for y in 0..CAPE_HEIGHT {
+        for x in 0..CAPE_WIDTH {
+            let (sx, sy) = (x * canvas_w / CAPE_WIDTH, y * canvas_h / CAPE_HEIGHT);
+            if sx < image.width && sy < image.height {
+                let (src, dst) = (pixel(&image, sx, sy), pixel(&cape, x, y));
+                cape.rgba[dst..dst + 4].copy_from_slice(&image.rgba[src..src + 4]);
+            }
+        }
+    }
+    Ok(cape)
+}
+
 fn pixel(image: &Image, x: u32, y: u32) -> usize {
     ((y * image.width + x) * 4) as usize
 }
@@ -214,5 +243,20 @@ mod tests {
         assert_eq!(player_cape(&encode_png(&cape).unwrap()).unwrap(), cape);
         let wrong = image(64, 64, |_, _| [9, 9, 9, 255]);
         assert!(player_cape(&encode_png(&wrong).unwrap()).is_err());
+    }
+
+    #[test]
+    fn optifine_capes_are_padded_to_their_canvas_before_scaling() {
+        let white = |_, _| [255; 4];
+        let at = |cape: &Image, x: u32, y: u32| cape.rgba[pixel(cape, x, y)..][..4].to_vec();
+        // HD art cropped to 92x44 lives in a 128x64 canvas: halve it, keep the empty margin.
+        let hd = optifine_cape(&encode_png(&image(92, 44, white)).unwrap()).unwrap();
+        assert_eq!((hd.width, hd.height), (CAPE_WIDTH, CAPE_HEIGHT));
+        assert_eq!(at(&hd, 45, 21), [255; 4]);
+        assert_eq!(at(&hd, 46, 21), [0; 4]);
+        assert_eq!(at(&hd, 0, 22), [0; 4]);
+        let plain = image(64, 32, |x, y| [x as u8, y as u8, 7, 255]);
+        let same = optifine_cape(&encode_png(&plain).unwrap()).unwrap();
+        assert_eq!(same.rgba, plain.rgba);
     }
 }
