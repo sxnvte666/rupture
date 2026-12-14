@@ -77,6 +77,7 @@ let logTimer = null;
 let stateVersion = 0;
 let pollFailed = false;
 let polling = false;
+let lastPoll = "";
 let updateNotice = null;
 let upToDateSince = null;
 let upToDateTimer = null;
@@ -402,7 +403,7 @@ function renderBetaGate() {
   $("#servers-launch").hidden = locked;
   $("#beta-gate-text").textContent = account().beta?.offline
     ? "Could not reach the beta server. Check your connection."
-    : "Mako is not open for your account right now. Check again later.";
+    : "Rupture is not open for your account right now. Check again later.";
 }
 
 function gameFiles() {
@@ -602,7 +603,7 @@ function renderUpdate() {
   if (!update) return;
   const version = update.current_version;
   $("#about-version").textContent = version;
-  $("#footer-version").textContent = `Mako Launcher ${version}`;
+  $("#footer-version").textContent = `Rupture Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
   const badge = environment(version);
   $("#env-badge").hidden = !badge;
@@ -646,7 +647,7 @@ function renderUpdate() {
     if (ready && auto && !running && pending !== "launch")
       message = `Update ${update.version} ready. Restarting shortly…`;
     if (phase === "installing")
-      message = "Installing update. Mako Launcher will reopen.";
+      message = "Installing update. Rupture Launcher will reopen.";
   }
   if (message !== updateNotice) {
     updateNotice = message;
@@ -869,7 +870,7 @@ function versionCard(line, versions, selected) {
     versions.length === 1 ? versions[0].summary : `${versions.length} versions`;
   const info = span("version-info");
   info.append(
-    span("option-name", `Mako ${lineName(line, versions)}`),
+    span("option-name", `Rupture ${lineName(line, versions)}`),
     span("option-summary", summary),
   );
   card.append(picture, info);
@@ -899,7 +900,7 @@ function showVersionLine(line) {
   const exact = $("#version-exact");
   const versions = versionLines().get(line) ?? [];
   $("#version-title").textContent = line
-    ? `Mako ${lineName(line, versions)}`
+    ? `Rupture ${lineName(line, versions)}`
     : "Choose a version";
   $("#version-back").hidden = !line;
   $("#version-list").hidden = Boolean(line);
@@ -935,7 +936,7 @@ function renderVersions() {
     .querySelectorAll("#version-list [data-art]")
     .forEach((art) => artObserver.observe(art));
   $("#game-version").dataset.value = selected;
-  $("#launch-version").textContent = `Mako Client ${selected}`;
+  $("#launch-version").textContent = `Rupture ${selected}`;
   $("#about-game").textContent = selected;
 }
 
@@ -1312,8 +1313,25 @@ $("#account-add").addEventListener("click", async () => {
 function renderPreferences() {
   renderAccount();
   renderVersions();
+  renderLaunchSetup();
   updateSession();
 }
+
+function renderLaunchSetup() {
+  const { game_version, graphics_api, vertical_sync, start_server } =
+    state.preferences;
+  const api = graphics_api ? (API_NAMES[graphics_api] ?? graphics_api) : "Automatic";
+  const vsync = (vertical_sync ?? true) ? "on" : "off";
+  const server = savedServers.find(({ address }) => address === start_server);
+  const start = start_server ? server?.name || start_server : "the title screen";
+  $("#hero-kicker").textContent = `Minecraft ${game_version}`;
+  $("#hero-meta").textContent = `${api} · Vertical sync ${vsync} · Starts at ${start}`;
+  $("#setup-version").textContent = `Rupture ${game_version}`;
+  $("#setup-api").textContent = api;
+  $("#setup-vsync").textContent = vsync === "on" ? "On" : "Off";
+}
+
+$("#setup-edit").addEventListener("click", () => page("settings"));
 
 async function save(preferences) {
   if (preview) {
@@ -1436,6 +1454,7 @@ function addServerButton(className) {
 }
 
 function renderServers() {
+  if (state) renderLaunchSetup();
   const box = $("#quick-servers");
   if (savedServers.length === 0) {
     const empty = document.createElement("div");
@@ -1710,7 +1729,7 @@ $("#refresh-log").addEventListener("click", (event) =>
 
 const previewCrash = {
   name: "crash-2026-11-18_12.00.00-client.txt",
-  text: "---- Mako Client crash report ----\nMessage: preview",
+  text: "---- Rupture crash report ----\nMessage: preview",
   sharing: previewOptions.has("sharing"),
 };
 const crashDialog = $("#crash-dialog");
@@ -1942,7 +1961,7 @@ async function modTask(work, done) {
 async function addOwnMod(file) {
   if (!file) return;
   if (!isPackageName(file.name)) {
-    notify("Choose a Mako mod package, a .mpk file.");
+    notify("Choose a mod package, a .mpk file.");
     return;
   }
   if (preview) {
@@ -2521,6 +2540,10 @@ async function refresh() {
   try {
     const fresh = await invoke("get_state", { presentedUpdate });
     if (actionPending() || version !== stateVersion) return;
+    // Re-rendering an unchanged state still relayouts and repaints the page every poll.
+    const snapshot = JSON.stringify(fresh);
+    if (snapshot === lastPoll && !pollFailed) return;
+    lastPoll = snapshot;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
     if (eventsBefore === updateEvents) state.update = fresh.update;
@@ -3244,7 +3267,7 @@ try {
   if (state.preferences.analytics == null) consent.showModal();
   else continueFirstRun();
   if (state.updated_to)
-    notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
+    notify(`Updated to Rupture Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();

@@ -4,37 +4,37 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>Mako Launcher</title>
+    <title>Rupture Launcher</title>
     <link
       rel="preload"
-      href="assets/fonts/tektur-latin-variable.woff2"
+      href="assets/fonts/inter-latin-variable.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
     <link
       rel="preload"
-      href="assets/fonts/poppins-latin-400-normal.woff2"
+      href="assets/fonts/space-grotesk-latin-variable.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
     <link
       rel="preload"
-      href="assets/fonts/poppins-latin-600-normal.woff2"
+      href="assets/fonts/cormorant-garamond-latin-variable.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
-    <link rel="preload" href="assets/ocean.png" as="image" />
+    <link rel="preload" href="assets/rupture-hero.webp" as="image" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
   <body>
     <header class="topbar" data-tauri-drag-region>
       <div class="topbar-start" data-tauri-drag-region>
-        <a class="brand" href="#play" aria-label="Mako Launcher home"
-          ><img src="assets/mark.svg" alt="" /><span class="wordmark">Mako <em>Client</em></span></a
+        <a class="brand" href="#play" aria-label="Rupture Launcher home"
+          ><img src="assets/mark.svg" alt="" /><span class="wordmark">RUPTURE</span></a
         >
       </div>
       <nav aria-label="Main navigation">
@@ -143,6 +143,11 @@
           </div>
 
           <div class="hero">
+            <div class="hero-copy">
+              <span class="hero-kicker" id="hero-kicker">Minecraft 1.8.9</span>
+              <h1 class="hero-title">It’s been<br />waiting.</h1>
+              <p class="hero-meta" id="hero-meta"></p>
+            </div>
             <div class="beta-gate" id="beta-gate" hidden>
               <p id="beta-gate-text"></p>
               <button id="beta-recheck" class="btn" type="button">
@@ -151,12 +156,13 @@
             </div>
             <div class="launch-split menu-anchor">
               <button id="launch" class="launch-button" disabled>
-                <span id="launch-label">Play</span
-                ><small class="launch-version"
-                  ><img class="launch-mark" src="assets/mark.svg" alt="" /><span
-                    id="launch-version"
-                    >Mako Client 1.8.9</span
-                  ></small
+                <span class="launch-icon" aria-hidden="true"
+                  ><span data-icon="play"></span></span
+                ><span class="launch-text"
+                  ><span id="launch-label">Play</span
+                  ><small class="launch-version" id="launch-version"
+                    >Rupture 1.8.9</small
+                  ></span
                 >
               </button>
               <button
@@ -224,7 +230,22 @@
                 Changelog <span data-icon="arrow"></span>
               </button>
             </div>
-            <p class="news-soon">Coming soon</p>
+            <p class="news-soon">
+              <strong>Coming soon</strong><span>Release notes will show up here.</span>
+            </p>
+          </section>
+          <section class="panel launch-setup" aria-labelledby="setup-heading">
+            <div class="section-heading">
+              <h2 id="setup-heading">Launch setup</h2>
+              <button class="link" id="setup-edit" type="button">
+                Edit <span data-icon="arrow"></span>
+              </button>
+            </div>
+            <dl class="setup-list">
+              <div><dt>Version</dt><dd id="setup-version">Rupture 1.8.9</dd></div>
+              <div><dt>Graphics API</dt><dd id="setup-api">Automatic</dd></div>
+              <div><dt>Vertical sync</dt><dd id="setup-vsync">On</dd></div>
+            </dl>
           </section>
         </div>
       </section>
@@ -242,7 +263,7 @@
               <span data-icon="plus"></span>Add server
             </button>
             <button class="btn accent" id="servers-launch" type="button">
-              <span data-icon="play"></span>Launch Mako
+              <span data-icon="play"></span>Launch Rupture
             </button>
           </div>
         </div>
@@ -261,7 +282,7 @@
           <img class="peakstone-mark" src="assets/peakstone/icon.svg" alt="" width="56" height="56" />
           <div class="peakstone-text">
             <h1 id="mods-heading">Peakstone</h1>
-            <p>The mod marketplace for Mako Client.</p>
+            <p>The mod marketplace for Rupture.</p>
           </div>
           <div class="page-actions">
             <button class="btn accent" id="mod-add" type="button">
@@ -484,8 +505,8 @@
                       <dd>Your Minecraft name, to account.makoclient.com, each time you sign in. Your Microsoft and Minecraft tokens never come to us.</dd>
                     </div>
                     <div>
-                      <dt>Mako cosmetics</dt>
-                      <dd>While you play signed in: the cape you wear and the UUIDs of players you see, without names, to account.makoclient.com, to show Mako capes. Servers can turn this off.</dd>
+                      <dt>OptiFine capes</dt>
+                      <dd>While you play: the names of players you see, including yours, to s.optifine.net over plain HTTP, to show their OptiFine capes. Players with a Minecraft cape are not looked up. A downloaded cape is reused for a day.</dd>
                     </div>
                     <div>
                       <dt>Microsoft, Xbox and Mojang</dt>
@@ -513,7 +534,7 @@
                     </div>
                   </div>
                   <div class="row" id="update-section" hidden>
-                    <span class="row-name"><span>Mako Launcher <span id="update-version">0.1.0</span></span></span>
+                    <span class="row-name"><span>Rupture Launcher <span id="update-version">0.1.0</span></span></span>
                     <span class="row-actions">
                       <small id="update-status" role="status"></small>
                       <button class="btn" id="check-updates" type="button">Check for updates</button>
@@ -550,7 +571,7 @@
     </main>
     <footer>
       <div class="footer-left">
-        <span id="footer-version">Mako Launcher 0.1.0</span>
+        <span id="footer-version">Rupture Launcher 0.1.0</span>
         <div id="update-pill" class="update-pill" role="status" hidden>
           <span id="update-pill-text"></span>
           <div class="update-bar" id="update-pill-bar" hidden><i></i></div>
@@ -668,7 +689,7 @@
       <h2 id="quick-setup-title">Optimize for your PC</h2>
       <section data-stage="intro">
         <p class="dialog-description">
-          Pick a mode. Mako tests each graphics API in a full-screen game window
+          Pick a mode. Rupture tests each graphics API in a full-screen game window
           and applies the best settings for that mode. It takes about 30
           seconds. Close other programs first. Do not touch the keyboard or mouse
           while it runs. Press Esc to cancel.
@@ -732,7 +753,7 @@
     </dialog>
     <dialog id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-text">
       <div class="dialog-heading">
-        <h2 id="consent-title">Help improve Mako</h2>
+        <h2 id="consent-title">Help improve Rupture</h2>
       </div>
       <div id="consent-text">
         <p class="dialog-description">
@@ -872,7 +893,7 @@
       </div>
       <div id="crash-text">
         <p class="dialog-description">
-          Mako Client stopped because of an error. A crash report was saved on
+          Rupture stopped because of an error. A crash report was saved on
           this device. Tokens and server addresses are removed from it.
         </p>
         <p class="dialog-description" id="crash-sharing"></p>
