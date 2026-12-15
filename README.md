@@ -51,11 +51,14 @@ Rupture is me taking it home and repainting it. Every engine bit is Mako's work.
 
 ## build it
 
-You need stable Rust (the version is pinned in `rust-toolchain.toml`). On Linux you also need the dev packages for `libxkbcommon`, `wayland`, ALSA, OpenSSL and fontconfig. On Fedora:
+You need stable Rust (the version is pinned in `rust-toolchain.toml`). On Linux you also need these libraries with their development headers (the `-dev` or `-devel` package on most distros):
 
-```
-sudo dnf install libxkbcommon-devel wayland-devel alsa-lib-devel openssl-devel fontconfig-devel
-```
+- `libxkbcommon`
+- `wayland`
+- `alsa-lib`
+- `openssl`
+- `libudev` (part of systemd or eudev)
+- `fontconfig`
 
 Build the game and the launcher, then start the launcher:
 
