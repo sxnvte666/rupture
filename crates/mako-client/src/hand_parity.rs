@@ -281,6 +281,7 @@ impl Rig {
             yaw: self.sim.player.yaw,
             pitch: self.sim.player.pitch,
             adventure: false,
+            spectator: false,
             local: false,
             own_id: Some(1),
             own_uuid: Some(0),

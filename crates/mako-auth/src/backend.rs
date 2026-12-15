@@ -27,6 +27,9 @@ pub struct Me {
     pub equipped: Equipped,
     #[serde(default)]
     pub coins: u64,
+    /// The owner account: every cosmetic is unlocked and the badge has its own colour.
+    #[serde(default)]
+    pub owner: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -138,6 +141,8 @@ pub struct PlayerCosmetics {
     pub cape: Option<String>,
     #[serde(default)]
     pub hat: Option<String>,
+    #[serde(default)]
+    pub owner: bool,
 }
 
 #[derive(Deserialize)]
@@ -801,7 +806,8 @@ mod tests {
             [PlayerCosmetics {
                 uuid: UUID.to_lowercase(),
                 cape: Some("mako_beta".into()),
-                hat: Some("mako_crown".into())
+                hat: Some("mako_crown".into()),
+                owner: false
             }]
         );
     }
@@ -823,7 +829,8 @@ mod tests {
             [PlayerCosmetics {
                 uuid: other,
                 cape: None,
-                hat: None
+                hat: None,
+                owner: false
             }]
         );
     }

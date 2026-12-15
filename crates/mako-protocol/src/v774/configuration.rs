@@ -2,20 +2,22 @@ use std::io::Read;
 
 use super::login::{self, MAX_COOKIE_BYTES};
 use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
+use super::{read_count, write_count};
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_byte_array, read_i8, read_i32, read_i64, read_remaining,
     read_string, read_u8, read_uuid, read_var_int, write_bool, write_byte_array, write_i8,
     write_i32, write_i64, write_string, write_u8, write_uuid, write_var_int,
 };
 use crate::error::{Error, Result};
-use crate::frame::MAX_FRAME_LEN;
+use crate::frame::MAX_DECOMPRESSED_LEN;
 use crate::packet::{Packet, packet_id};
 
 pub const MAX_REGISTRIES: usize = 512;
 pub const MAX_REGISTRY_ENTRIES: usize = 1 << 16;
 pub const MAX_TAG_ENTRIES: usize = 1 << 20;
+/// The most known packs we send back. Only our own reply is limited; the
+/// server's list is bounded by its packet bytes.
 pub const MAX_KNOWN_PACKS: usize = 1024;
-pub const MAX_FEATURE_FLAGS: usize = 1024;
 pub const MAX_CLIENT_LOCALE: usize = 16;
 const MAX_CHANNEL_DATA: usize = 1 << 20;
 const MAX_RESOURCE_HASH: usize = 40;
@@ -43,7 +45,9 @@ pub(super) fn whole_body<R: Read, T>(
     r: &mut R,
     f: impl FnOnce(&mut &[u8]) -> Result<T>,
 ) -> Result<T> {
-    let body = read_remaining(r, MAX_FRAME_LEN)?;
+    // A compressed packet can unpack to more than one frame holds; the
+    // decompressed limit is the real bound on a packet body.
+    let body = read_remaining(r, MAX_DECOMPRESSED_LEN)?;
     let mut slice = body.as_slice();
     let value = f(&mut slice)?;
     if !slice.is_empty() {
@@ -60,7 +64,8 @@ pub struct KnownPack {
 }
 
 fn read_known_packs(r: &mut &[u8]) -> Result<Vec<KnownPack>> {
-    let count = len(r, MAX_KNOWN_PACKS)?;
+    // A pack is at least three string lengths.
+    let count = read_count(r, 3)?;
     let mut packs = Vec::with_capacity(count.min(64));
     for _ in 0..count {
         packs.push(KnownPack {
@@ -72,8 +77,8 @@ fn read_known_packs(r: &mut &[u8]) -> Result<Vec<KnownPack>> {
     Ok(packs)
 }
 
-fn write_known_packs(out: &mut Vec<u8>, packs: &[KnownPack]) -> Result<()> {
-    write_len(out, packs.len(), MAX_KNOWN_PACKS)?;
+fn write_known_packs(out: &mut Vec<u8>, packs: &[KnownPack], max: usize) -> Result<()> {
+    write_len(out, packs.len(), max)?;
     for pack in packs {
         write_string(out, &pack.namespace, MAX_STRING_CHARS)?;
         write_string(out, &pack.id, MAX_STRING_CHARS)?;
@@ -396,7 +401,7 @@ pub mod clientbound {
         const ID: i32 = 0x0c;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_len(out, self.features.len(), MAX_FEATURE_FLAGS)?;
+            write_count(out, self.features.len())?;
             for feature in &self.features {
                 write_string(out, feature, MAX_STRING_CHARS)?;
             }
@@ -405,7 +410,7 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let count = len(s, MAX_FEATURE_FLAGS)?;
+                let count = read_count(s, 1)?;
                 let mut features = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
                     features.push(read_string(s, MAX_STRING_CHARS)?);
@@ -475,7 +480,7 @@ pub mod clientbound {
         const ID: i32 = 0x0e;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_known_packs(out, &self.packs)
+            write_known_packs(out, &self.packs, i32::MAX as usize)
         }
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
@@ -793,7 +798,7 @@ pub mod serverbound {
         const ID: i32 = 0x07;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_known_packs(out, &self.packs)
+            write_known_packs(out, &self.packs, MAX_KNOWN_PACKS)
         }
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
@@ -1004,6 +1009,48 @@ mod tests {
             packs: vec![pack; MAX_KNOWN_PACKS + 1],
         };
         assert!(too_many.encode().is_err());
+    }
+
+    #[test]
+    fn a_body_bigger_than_one_frame_decodes() {
+        let flags = clientbound::FeatureFlags {
+            features: vec!["x".repeat(30_000); 100],
+        };
+        let bytes = flags.encode().unwrap();
+        assert!(bytes.len() > crate::frame::MAX_FRAME_LEN);
+        assert_eq!(clientbound::FeatureFlags::decode(&bytes).unwrap(), flags);
+    }
+
+    #[test]
+    fn long_known_pack_and_feature_flag_lists_decode() {
+        let packs = clientbound::KnownPacks {
+            packs: (0..2000)
+                .map(|i| KnownPack {
+                    namespace: "plugin".into(),
+                    id: format!("pack{i}"),
+                    version: "1".into(),
+                })
+                .collect(),
+        };
+        assert_eq!(
+            clientbound::KnownPacks::decode(&packs.encode().unwrap()).unwrap(),
+            packs
+        );
+        let flags = clientbound::FeatureFlags {
+            features: (0..2000).map(|i| format!("plugin:f{i}")).collect(),
+        };
+        assert_eq!(
+            clientbound::FeatureFlags::decode(&flags.encode().unwrap()).unwrap(),
+            flags
+        );
+
+        let mut lying = vec![clientbound::KnownPacks::ID as u8];
+        write_var_int(&mut lying, i32::MAX);
+        lying.extend_from_slice(&[0; 9]);
+        assert!(matches!(
+            clientbound::KnownPacks::decode(&lying),
+            Err(Error::TooManyEntries { max: 3, .. })
+        ));
     }
 
     #[test]

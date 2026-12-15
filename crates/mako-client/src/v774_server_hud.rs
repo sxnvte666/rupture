@@ -190,7 +190,13 @@ fn tinted(color: u32, alpha: f32, shade: f32) -> Color {
 
 /// Draws spans left to right from `(x, y)`, with vanilla's drop shadow one
 /// pixel down and right when `shadow` is set.
-fn draw_spans(ui: &mut Ui, (x, y): (f32, f32), spans: &[FlatSpan], alpha: f32, shadow: bool) {
+pub(crate) fn draw_spans(
+    ui: &mut Ui,
+    (x, y): (f32, f32),
+    spans: &[FlatSpan],
+    alpha: f32,
+    shadow: bool,
+) {
     if shadow {
         let mut pen = x + 1.0;
         for span in spans {
@@ -1265,6 +1271,8 @@ impl NameTags {
         let world = scene.world;
         let camera = scene.camera;
         let eye = camera.eye();
+        // Tag anchors below are relative to the render origin (f64 maths).
+        mesh.set_origin(camera.render_origin());
         let origin = camera.render_origin().as_dvec3();
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();

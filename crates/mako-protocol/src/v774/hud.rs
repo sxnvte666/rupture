@@ -3,6 +3,7 @@ use std::io::Read;
 use super::configuration::whole_body;
 use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
 use super::play::BlockPos;
+use super::{read_count, write_count};
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_byte_array, read_f32, read_f64, read_i8, read_i32, read_i64,
     read_string, read_u8, read_uuid, read_var_int, read_var_long, write_bool, write_byte_array,
@@ -13,7 +14,6 @@ use crate::error::{Error, Result};
 use crate::packet::Packet;
 
 pub const SIGNATURE_LEN: usize = 256;
-pub const MAX_TEAM_PLAYERS: usize = 4096;
 pub const MAX_FILTER_MASK_LONGS: usize = 1024;
 pub const MAX_PREVIOUS_MESSAGES: usize = 20;
 pub const MAX_ARGUMENT_SIGNATURES: usize = 64;
@@ -21,9 +21,6 @@ pub const MAX_CHAT_PARAMS: usize = 16;
 pub const MAX_SERVER_ICON_BYTES: usize = 1 << 20;
 pub const MAX_CHAT_KEY_BYTES: usize = 4096;
 pub const MAX_CHAT_MESSAGE_CHARS: usize = 256;
-pub const MAX_CHAT_SUGGESTIONS: usize = 4096;
-pub const MAX_COMPLETION_MATCHES: usize = 4096;
-pub const MAX_STATISTICS: usize = 65_536;
 
 pub(super) fn bounded_count(r: &mut &[u8], max: usize) -> Result<usize> {
     let n = read_var_int(r)?;
@@ -650,7 +647,7 @@ pub mod clientbound {
                 });
             }
             write_var_int(out, self.action);
-            write_var_int(out, check_len(self.entries.len(), MAX_CHAT_SUGGESTIONS)?);
+            write_count(out, self.entries.len())?;
             for entry in &self.entries {
                 write_string(out, entry, MAX_STRING_CHARS)?;
             }
@@ -666,7 +663,7 @@ pub mod clientbound {
                         value: action,
                     });
                 }
-                let count = bounded_count(s, MAX_CHAT_SUGGESTIONS)?;
+                let count = read_count(s, 1)?;
                 let mut entries = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
                     entries.push(read_string(s, MAX_STRING_CHARS)?);
@@ -697,7 +694,7 @@ pub mod clientbound {
             write_var_int(out, self.transaction_id);
             write_var_int(out, self.start);
             write_var_int(out, self.length);
-            write_var_int(out, check_len(self.matches.len(), MAX_COMPLETION_MATCHES)?);
+            write_count(out, self.matches.len())?;
             for completion in &self.matches {
                 write_string(out, &completion.text, MAX_STRING_CHARS)?;
                 write_opt_nbt(out, completion.tooltip.as_ref())?;
@@ -710,7 +707,8 @@ pub mod clientbound {
                 let transaction_id = read_var_int(s)?;
                 let start = read_var_int(s)?;
                 let length = read_var_int(s)?;
-                let count = bounded_count(s, MAX_COMPLETION_MATCHES)?;
+                // Each match is at least a text length and a tooltip flag.
+                let count = read_count(s, 2)?;
                 let mut matches = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
                     matches.push(CompletionMatch {
@@ -1461,7 +1459,7 @@ pub mod clientbound {
     }
 
     fn read_team_players(r: &mut &[u8]) -> Result<Vec<String>> {
-        let count = bounded_count(r, MAX_TEAM_PLAYERS)?;
+        let count = read_count(r, 1)?;
         let mut players = Vec::with_capacity(count.min(64));
         for _ in 0..count {
             players.push(read_string(r, MAX_STRING_CHARS)?);
@@ -1470,7 +1468,7 @@ pub mod clientbound {
     }
 
     fn write_team_players(out: &mut Vec<u8>, players: &[String]) -> Result<()> {
-        write_var_int(out, check_len(players.len(), MAX_TEAM_PLAYERS)?);
+        write_count(out, players.len())?;
         for player in players {
             write_string(out, player, MAX_STRING_CHARS)?;
         }
@@ -1707,7 +1705,7 @@ pub mod clientbound {
         const ID: i32 = 0x03;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_var_int(out, check_len(self.entries.len(), MAX_STATISTICS)?);
+            write_count(out, self.entries.len())?;
             for entry in &self.entries {
                 write_var_int(out, entry.category_id);
                 write_var_int(out, entry.statistic_id);
@@ -1718,7 +1716,8 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let count = bounded_count(s, MAX_STATISTICS)?;
+                // Each entry is three VarInts.
+                let count = read_count(s, 3)?;
                 let mut entries = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     entries.push(StatisticEntry {
@@ -2094,6 +2093,58 @@ mod tests {
     use super::clientbound as cb;
     use super::serverbound as sb;
     use super::*;
+
+    #[test]
+    fn team_with_ten_thousand_members_decodes() {
+        let players: Vec<String> = (0..10_000).map(|i| format!("player{i}")).collect();
+        let packet = cb::SetPlayerTeam {
+            name: "lobby".into(),
+            action: cb::TeamAction::AddPlayers(players),
+        };
+        let decoded = cb::SetPlayerTeam::decode(&packet.encode().unwrap()).unwrap();
+        assert!(matches!(&decoded.action, cb::TeamAction::AddPlayers(p) if p.len() == 10_000));
+        assert_eq!(decoded, packet);
+
+        let mut lying = vec![cb::SetPlayerTeam::ID as u8];
+        write_string(&mut lying, "t", MAX_STRING_CHARS).unwrap();
+        write_i8(&mut lying, 3);
+        write_var_int(&mut lying, i32::MAX);
+        lying.extend_from_slice(&[1, b'a', 1, b'b']);
+        assert!(matches!(
+            cb::SetPlayerTeam::decode(&lying),
+            Err(Error::TooManyEntries { max: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn big_suggestion_completion_and_statistics_lists_decode() {
+        let entries: Vec<String> = (0..6000).map(|i| format!("name{i}")).collect();
+        round_trip(cb::ChatSuggestions {
+            action: cb::CHAT_SUGGESTION_ADD,
+            entries: entries.clone(),
+        });
+        round_trip(cb::CommandCompletions {
+            transaction_id: 1,
+            start: 0,
+            length: 0,
+            matches: entries
+                .into_iter()
+                .map(|text| cb::CompletionMatch {
+                    text,
+                    tooltip: None,
+                })
+                .collect(),
+        });
+        round_trip(cb::Statistics {
+            entries: (0..70_000)
+                .map(|i| cb::StatisticEntry {
+                    category_id: 1,
+                    statistic_id: i,
+                    value: i,
+                })
+                .collect(),
+        });
+    }
 
     fn round_trip<P: Packet + PartialEq + std::fmt::Debug>(packet: P) {
         let encoded = packet.encode().unwrap();
@@ -2542,7 +2593,7 @@ mod tests {
         let mut bad_team = vec![cb::SetPlayerTeam::ID as u8];
         write_string(&mut bad_team, "t", MAX_STRING_CHARS).unwrap();
         write_i8(&mut bad_team, 3);
-        write_var_int(&mut bad_team, (MAX_TEAM_PLAYERS + 1) as i32);
+        write_var_int(&mut bad_team, i32::MAX);
         assert!(matches!(
             cb::SetPlayerTeam::decode(&bad_team),
             Err(Error::TooManyEntries { .. })
@@ -2590,7 +2641,7 @@ mod tests {
         );
 
         let mut over = vec![0x03];
-        write_var_int(&mut over, (MAX_STATISTICS + 1) as i32);
+        write_var_int(&mut over, i32::MAX);
         assert!(matches!(
             cb::Statistics::decode(&over),
             Err(Error::TooManyEntries { .. })
@@ -2630,7 +2681,7 @@ mod tests {
         assert_eq!(decoded.encode().unwrap(), bytes);
 
         let mut over = vec![0x0f, 0x05, 0x06, 0x0a];
-        write_var_int(&mut over, (MAX_COMPLETION_MATCHES + 1) as i32);
+        write_var_int(&mut over, i32::MAX);
         assert!(matches!(
             cb::CommandCompletions::decode(&over),
             Err(Error::TooManyEntries { .. })
@@ -2668,7 +2719,7 @@ mod tests {
         assert!(bad_encode.encode().is_err());
 
         let mut over = vec![0x17, 0x00];
-        write_var_int(&mut over, (MAX_CHAT_SUGGESTIONS + 1) as i32);
+        write_var_int(&mut over, i32::MAX);
         assert!(matches!(
             cb::ChatSuggestions::decode(&over),
             Err(Error::TooManyEntries { .. })

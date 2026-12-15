@@ -4,6 +4,7 @@
 
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{HELD_ATLAS, HeldSprite, Image};
+use mako_physics_v774::ProjectileKind;
 use mako_protocol::v774::metadata::EntityDataValue;
 use mako_protocol::v774::slot::Slot;
 use mako_render::v774::hand::{display_matrix, held_quads};
@@ -12,6 +13,7 @@ use mako_world_v774::{Entity, World};
 use rustc_hash::FxHashMap;
 
 use super::held_item_slot;
+use super::projectiles::thrown_item;
 
 pub const ITEM_ENTITY: &str = "minecraft:item";
 /// The entity metadata index of an item entity's stack.
@@ -145,14 +147,19 @@ impl DroppedItems {
                     self.ensure(name, bake);
                 }
             }
-            if world.entity_name(entity.id) != Some(ITEM_ENTITY) {
-                continue;
-            }
-            let Some(name) = stack_of(entity).and_then(|stack| world.item_name(stack.item_id))
-            else {
+            let Some(kind) = world.entity_name(entity.id) else {
                 continue;
             };
-            self.ensure(name, bake);
+            let item = if kind == ITEM_ENTITY {
+                stack_of(entity).and_then(|stack| world.item_name(stack.item_id))
+            } else if ProjectileKind::of_entity(kind).is_some_and(ProjectileKind::is_item) {
+                thrown_item(world, entity, kind)
+            } else {
+                None
+            };
+            if let Some(name) = item {
+                self.ensure(name, bake);
+            }
         }
     }
 
@@ -223,6 +230,30 @@ impl DroppedItems {
             * Mat4::from_rotation_y(std::f32::consts::PI)
             * Mat4::from_translation(Vec3::new(side / 16.0, 0.125, -0.625))
             * display_matrix(&display);
+        self.quads.clear();
+        held_quads(
+            matrix,
+            &sprite.model,
+            HELD_ATLAS as f32,
+            Mat3::IDENTITY,
+            &mut self.quads,
+        );
+        mesh.push(&self.quads, false, slot, [HELD_ATLAS; 2], brightness, false);
+    }
+
+    /// Draws an item's model with `matrix` (a thrown snowball, egg or ender
+    /// pearl facing the camera). Items without a texture cell are skipped.
+    pub fn draw_sprite(
+        &mut self,
+        name: &str,
+        matrix: Mat4,
+        brightness: f32,
+        mesh: &mut EntityMeshV774,
+    ) {
+        let (Some(&slot), Some(Some(sprite))) = (self.resident.get(name), self.baked.get(name))
+        else {
+            return;
+        };
         self.quads.clear();
         held_quads(
             matrix,

@@ -113,6 +113,21 @@ impl Camera {
         proj * eye * self.orientation() * Mat4::from_translation(-self.eye_offset())
     }
 
+    /// The camera-relative view-projection with the default far plane, the
+    /// one entity culling uses. Same view as `view_proj_with`, but it maps
+    /// positions relative to `render_origin` and keeps its precision there.
+    pub fn relative_view_proj_with(&self, aspect: f32, eye: Mat4) -> Mat4 {
+        self.relative_view_proj_reaching(aspect, eye, DEFAULT_FAR)
+    }
+
+    /// The entity cull frustum: `relative_view_proj_with` and its origin.
+    pub fn origin_frustum(&self, aspect: f32, eye: Mat4) -> crate::OriginFrustum {
+        crate::OriginFrustum::new(
+            &self.relative_view_proj_with(aspect, eye),
+            self.render_origin(),
+        )
+    }
+
     fn orientation(&self) -> Mat4 {
         Mat4::from_rotation_x(-self.pitch) * Mat4::from_rotation_y(-self.yaw)
     }

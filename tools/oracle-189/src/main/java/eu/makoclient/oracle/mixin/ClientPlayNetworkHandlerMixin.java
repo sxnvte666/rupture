@@ -9,6 +9,7 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitiesDestroyS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAttachS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAttributesS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket;
@@ -169,6 +170,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onEntityAttributes", at = @At("HEAD"))
 	private void makoOracleAttributes(EntityAttributesS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedWire(0x20, packet);
+	}
+
+	@Inject(method = "onEntityAnimation", at = @At("HEAD"))
+	private void makoOracleAnimation(EntityAnimationS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x0B, packet);
 	}
 
 	@Inject(method = "onEntityAttach", at = @At("HEAD"))

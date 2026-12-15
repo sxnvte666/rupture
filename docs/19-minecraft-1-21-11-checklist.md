@@ -12,17 +12,17 @@ First filled in on 2026-12-10 from main at #229.
 
 | Area | 1.8.9 | 1.21.11 |
 | --- | --- | --- |
-| 1. Movement and physics | 96 % | 44 % |
-| 2. Combat | 86 % | 56 % |
-| 3. World and blocks | 65 % | 58 % |
+| 1. Movement and physics | 96 % | 53 % |
+| 2. Combat | 86 % | 59 % |
+| 3. World and blocks | 65 % | 65 % |
 | 4. Entities | 97 % | 50 % |
 | 5. Inventory and items | 82 % | 50 % |
-| 6. HUD | 85 % | 60 % |
+| 6. HUD | 85 % | 70 % |
 | 7. Screens and menus | 63 % | 55 % |
 | 8. Sound | 93 % | 43 % |
-| 9. Network and protocol | 88 % | 50 % |
-| 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **52 %** |
+| 9. Network and protocol | 88 % | 61 % |
+| 10. Client basics | 86 % | 79 % |
+| **All** | **83 %** | **58 %** |
 
 Update the score when a row changes.
 
@@ -41,8 +41,8 @@ Update the score when a row changes.
 | Creative flying | 🟡 | | |
 | Attributes from Update Attributes reach the physics (movement speed without the server's sprint modifier, gravity, jump strength, step height, attack speed, ranges, safe fall); `scale` does not resize the hitbox yet | 🟡 | trace (`speed_added_while_walking`) | |
 | Fall distance and damage hand-off | 🟡 | | |
-| Riding (boats, minecarts, horses) | ⬜ | | |
-| Entity pushing (walking into players and mobs) | ⬜ | | |
+| Riding (boats, minecarts, horses): Set Passengers mounts and dismounts at any distance, the steered boat (paddles, water, land, ice, air, sinking, splashing down, walls), the rider's seat, look and packets, sneak asks the server, standing on the boat after getting off, minecart rider (done); horse, pig and strider control, horse jump, mount health and jump bar not yet | 🟡 | trace (`1.21.11-ride`, 18 scenarios) | |
+| Entity pushing (players, mobs, boats, minecarts; team collision rules; spectators and riders are not pushed; baby and `scale` sizes not yet) | ✅ | trace (`1.21.11-push`) | |
 | **1.9+** Swimming, crawling and the shrunken hitbox | ⬜ | | |
 | **1.9+** Elytra gliding and firework boost | ⬜ | | |
 | **1.9+** Riptide trident | ⬜ | | |
@@ -66,7 +66,7 @@ Update the score when a row changes.
 | Right click on blocks with an action (doors, buttons, levers) | 🟡 | | |
 | Hurt animation, red flash, damage tilt | 🟡 | | |
 | Critical and enchanted hit particles (Animate action 4 and 5 and the Particle packet; the burst numbers are from the 1.8.9 system, not checked against a 1.21.11 trace). The client spawns none on its own hits (`crit_particles`) | 🟡 | | |
-| Projectiles: arrows, snowballs, pearls, tridents | ⬜ | | |
+| Projectiles: arrows (plain, spectral, tipped), tridents, snowballs, eggs, ender pearls, bottles o' enchanting and splash potions spawn, fly on the client between server updates (wiki gravity and drag, water drag, block trace; server positions blended in over 3 ticks), stick in blocks with the quiver (the server's `in ground` metadata wins), a loyalty trident returns through blocks (no-clip flag; the homing on the thrower is an estimate), drawn from `arrow.png`, `spectral_arrow.png`, `tipped_arrow.png`, `trident.png` and the item sprite from the player's jar. Bow and trident release are traced (`1.21.11-use`); thrown items send Use Item and repeat every 4 ticks while held. Not yet: the arm swing after a throw (not traced), flight not checked against a 1.21.11 recording, trident glint, tipped arrow colour particles and the crit trail, entity hits on the client (the server removes the projectile) | 🟡 | unit tests; release trace (`1.21.11-use`) | |
 
 ## 3. World and blocks
 
@@ -78,11 +78,11 @@ Update the score when a row changes.
 | Smooth lighting, ambient occlusion, sky and block light | 🟡 | | |
 | Biome colours (grass, foliage, water) | 🟡 | | |
 | Sky colour and fog from the biome | 🟡 | | |
-| Weather (rain, snow, lightning) | ⬜ | | |
+| Weather: Game Event rain and thunder levels (ramp, sky, fog and cloud darkening), rain and snow streaks by biome name and height (temperature from a table of the 1.21.11 biome names, no noise), splashes, rain sounds, lightning bolt flash and thunder on the Add Entity packet, Weather Effect Radius and Hide Sky Flashes options. Bolt shape and flash are the 1.8.9 ones. Not done: no frozen-ocean temperature noise, modded biomes count as plains | 🟡 | | |
 | Block breaking (progress, crack overlay, dig packets) | 🟡 | | |
 | Block placing | 🟡 | | |
 | Block outline (follows the block shape) | ✅ | | |
-| Block entities: signs, banners, skulls, chests, beds | ⬜ | | |
+| Block entities: chests and beds as static quads (double chests, lids, signs, banners, skulls not yet) | 🟡 | | |
 | Particles: break (also your own breaks), mining, and from the Particle packet crit, enchanted hit, sweep, damage indicator, smoke, explosion, cloud, flame, heart, block (walk, potion, item crack not yet) | 🟡 | | |
 | Animated textures | 🟡 | | |
 
@@ -132,12 +132,12 @@ Update the score when a row changes.
 | Chat (font, colours, fade, input, signed chat, chat types, Delete Chat) | 🟡 | | |
 | Chat hover and click events | ⬜ | | |
 | Debug screen F3 | 🟡 | | |
-| Held item name above the hotbar | ⬜ | | |
+| Held item name above the hotbar (rarity colours, custom and potion names; no italics) | ✅ | unit tests | |
 | Titles and action bar | 🟡 | | |
 | Boss bars (Boss Event packet; colours, notches, 100 ms ease; darken/fog flags ignored) | 🟡 | | |
 | Scoreboard sidebar and teams (number formats, team-colour slots, 15 rows) | 🟡 | | |
 | Tab list (list order, heads with hat, ping sprites, scores and hearts, header and footer; no spectator italics) | 🟡 | | |
-| Mako HUD mods (keystrokes, CPS, FPS, coordinates) | ⬜ | | |
+| Mako HUD mods: keystrokes, CPS, FPS, ping, direction, coordinates, compass, sprint and sneak status, playtime, clock, server, memory, speed (armour, potions, item counter, block info, inventory, paper doll not yet; no mod menu in 1.21.11) | 🟡 | | |
 | F1, F2, F3 combos, F11 | ✅ | | |
 
 ## 7. Screens and menus
@@ -186,7 +186,7 @@ Update the score when a row changes.
 | Signed chat: certificates, signed messages and commands, chat session | ✅ | | |
 | Plugin channels and brand | 🟡 | | |
 | Server resource packs (push and pop, consent prompt) | ⬜ | | |
-| Mako server control channel | ⬜ | | |
+| Mako server control channel (`mako:control`, `minecraft:register`; reset on a proxy server switch) | ✅ | unit test | |
 | Respawn and dimension change | 🟡 | | |
 | Real client packet capture to check packet order | ⬜ | | |
 
@@ -196,8 +196,8 @@ Update the score when a row changes.
 | --- | --- | --- | --- |
 | Fullscreen | ✅ | | |
 | Mouse: raw input, sensitivity, invert | ✅ | | |
-| FPS limit and VSync from the options | ⬜ | | |
-| Inactivity FPS | ⬜ | | |
+| FPS limit and VSync from the options | ✅ | | |
+| Inactivity FPS ("Reduce FPS when": minimized 10 FPS; AFK 30 FPS after a minute, 10 after ten) | ✅ | unit test | |
 | Screenshots | ✅ | | |
 | Crash handler and log file | 🟡 | | |
 | Offered in release launcher builds (today Dev builds only) | ⬜ | | |

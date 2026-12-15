@@ -812,13 +812,8 @@ impl Hud {
                 self.frame_graph(ui, size);
             }
         }
-        self.draw_chat(ui, size, now);
         self.server_ui
             .draw(ui, &self.font, self.covered, server_layout);
-        if let Screen::Chat(_) = self.screen {
-            self.chat
-                .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
-        }
         if self.screen == Screen::Paused && !self.covered {
             self.pause_menu(ui, size);
         }
@@ -1188,6 +1183,15 @@ impl Hud {
             ui.rect(2.0, h - 14.0, w - 4.0, 12.0, rgba(0, 0.5), 0.0);
             let blink = (now.elapsed().as_millis() / 300).is_multiple_of(2);
             line.draw_line(ui, &self.font, (4.0, h - 12.0, w - 12.0), 0xe0e0e0, blink);
+        }
+    }
+
+    pub fn draw_chat_overlay(&self, ui: &mut Ui, now: Instant) {
+        if matches!(self.screen, Screen::Chat(_)) {
+            let size = ui.size();
+            self.draw_chat(ui, size, now);
+            self.chat
+                .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
         }
     }
 

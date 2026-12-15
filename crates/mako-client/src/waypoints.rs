@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3, Vec4};
+use glam::{DVec3, IVec3, Mat4, Vec3, Vec4};
 use mako_mods::{MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint};
 use mako_render::{Ui, rgb, rgba};
 use winit::keyboard::KeyCode;
@@ -339,21 +339,23 @@ pub struct MarkerStyle {
 pub fn draw_markers(
     ui: &mut Ui,
     font: &BitmapFont,
-    view_proj: Mat4,
-    eye: Vec3,
+    (view_proj, origin): (Mat4, IVec3),
+    eye: DVec3,
     waypoints: &[Waypoint],
     style: &MarkerStyle,
 ) {
     let screen = ui.size();
-    let at = (f64::from(eye.x), f64::from(eye.y), f64::from(eye.z));
+    let at = (eye.x, eye.y, eye.z);
     let mut buffer = itoa::Buffer::new();
     for waypoint in waypoints.iter().filter(|w| w.visible) {
         let distance = waypoint.distance(at);
         if style.max_distance > 0.0 && distance > style.max_distance {
             continue;
         }
+        // `view_proj` is camera-relative: positions go in relative to
+        // `origin`, subtracted in f64 so markers hold still far from 0,0.
         let (x, y, z) = waypoint.center();
-        let base = Vec3::new(x as f32, y as f32 - 0.5, z as f32);
+        let base = (DVec3::new(x, y - 0.5, z) - origin.as_dvec3()).as_vec3();
         if style.beacon
             && let Some((from, to)) =
                 project_segment(view_proj, base, base + Vec3::Y * BEACON_HEIGHT, screen)

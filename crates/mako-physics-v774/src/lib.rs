@@ -8,13 +8,15 @@ pub mod item_use;
 pub mod math;
 pub mod player;
 pub mod pose;
+pub mod projectile;
 pub mod raycast;
+pub mod vehicle;
 
 pub use aabb::Aabb;
 pub use attributes::{Abilities, PlayerAttributes, PlayerEffects};
 pub use collision::{
-    BlockKind, BlockPhysics, BlockPhysicsTable, CollisionResult, CollisionWorld, WorldCollider,
-    classify_block, collide_swept, has_collision,
+    BlockKind, BlockPhysics, BlockPhysicsTable, CollisionResult, CollisionWorld, WithEntityBoxes,
+    WorldCollider, classify_block, collide_swept, has_collision,
 };
 pub use combat::{
     AttackCooldown, AttackInput, AttackOutcome, EntityHit, EntityUse, PickTarget, WeaponKind,
@@ -26,6 +28,10 @@ pub use dig::{DigBlock, DigState, destroy_progress};
 pub use interact::{InteractionPacket, Interactor, MAIN_HAND, OFF_HAND};
 pub use item_use::{ItemCooldowns, ItemUser, UseAction, UseContext, UseEffects, UseKey};
 pub use math::view_vector;
-pub use player::{Input, MovePacket, Player, SentState, TickOutput, movement_flags};
+pub use player::{
+    Input, MovePacket, Player, Pusher, RideOutput, SentState, TickOutput, movement_flags,
+};
 pub use pose::{Dimensions, Pose};
-pub use raycast::{BlockHit, Direction, raycast_block};
+pub use projectile::{Projectile, ProjectileKind, ProjectilePose, ServerState};
+pub use raycast::{BlockHit, Direction, raycast_block, raycast_block_in};
+pub use vehicle::{Boat, BoatStatus, PLAYER_RIDING_OFFSET, passenger_attachment, turn_with_boat};

@@ -93,7 +93,7 @@ impl<R: Ruleset> Player<R> {
         self.prev_y = self.y;
         self.prev_z = self.z;
         self.handle_water_movement(world);
-        self.living_update(world, input);
+        self.living_update(world, input, true);
         let horse_jump = if horse {
             self.horse_jump.tick(was_jumping, input.jump)
         } else {

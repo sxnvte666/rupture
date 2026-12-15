@@ -34,7 +34,7 @@ use crate::boss::BossBar;
 use crate::chat::{Span, Translations};
 use crate::debug_screen::MEGABYTE;
 use crate::font::{BitmapFont, Format};
-use crate::items::ItemIcons;
+use crate::items::{ItemIcons, draw_durability_bar};
 use crate::scoreboard_ui::Sidebar;
 use crate::server_ui::ServerUi;
 use crate::text::{draw_spans, spans_width};
@@ -84,11 +84,13 @@ pub enum SprintState {
     Sneaking,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PotionLine {
     pub id: u8,
     pub amplifier: i8,
     pub ticks: i32,
+    /// An 18x18 icon in the UI atlas that replaces the 1.8.9 one (1.21.11).
+    pub sprite: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy)]
@@ -190,11 +192,13 @@ const SAMPLE_POTIONS: [PotionLine; 2] = [
         id: 1,
         amplifier: 1,
         ticks: 1800,
+        sprite: None,
     },
     PotionLine {
         id: 12,
         amplifier: 0,
         ticks: 3600,
+        sprite: None,
     },
 ];
 
@@ -295,6 +299,13 @@ impl Painter<'_, '_> {
         if let Some(ui) = self.ui.as_deref_mut() {
             self.items
                 .draw(ui, self.origin.0 + x, self.origin.1 + y, stack);
+        }
+    }
+
+    fn durability_bar(&mut self, x: f32, y: f32, worn: f64) {
+        self.grow(x + 15.0, y + 15.0);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            draw_durability_bar(ui, self.origin.0 + x, self.origin.1 + y, worn);
         }
     }
 
@@ -1091,22 +1102,67 @@ fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
     if stacks.is_empty() {
         return None;
     }
-    let durability = config.flag(mako_mods::ARMOR_STATUS, "durability");
+    let durability = config.choice(mako_mods::ARMOR_STATUS, "durability");
+    let colored_durability = config.flag(mako_mods::ARMOR_STATUS, "durability_color");
     for (row, stack) in stacks.into_iter().enumerate() {
         let y = row as f32 * 17.0;
         p.item(0.0, y, stack);
         let max = max_damage(stack.item);
-        if durability && max > 0 {
+        if max > 0 && durability != 4 {
             let left = i32::from(max) - i32::from(stack.damage);
-            let fraction = f64::from(left.max(0)) / f64::from(max);
+            let fraction = (f64::from(left.max(0)) / f64::from(max)).clamp(0.0, 1.0);
+            let left = left.max(0);
+            if durability == 3 {
+                if stack.damage > 0 {
+                    p.durability_bar(0.0, y, f64::from(stack.damage) / f64::from(max));
+                }
+            } else {
+                let mut bytes = [0u8; 24];
+                let len = if durability == 1 {
+                    let mut left_buf = itoa::Buffer::new();
+                    let left_text = left_buf.format(left);
+                    bytes[..left_text.len()].copy_from_slice(left_text.as_bytes());
+                    let mut len = left_text.len();
+                    bytes[len] = b'/';
+                    len += 1;
+                    let mut max_buf = itoa::Buffer::new();
+                    let max_text = max_buf.format(max);
+                    bytes[len..len + max_text.len()].copy_from_slice(max_text.as_bytes());
+                    len += max_text.len();
+                    len
+                } else if durability == 2 {
+                    let percent = if left > 0 {
+                        (left * 100 + i32::from(max) - 1) / i32::from(max)
+                    } else {
+                        0
+                    };
+                    let mut percent_buf = itoa::Buffer::new();
+                    let percent_text = percent_buf.format(percent);
+                    bytes[..percent_text.len()].copy_from_slice(percent_text.as_bytes());
+                    let len = percent_text.len();
+                    bytes[len] = b'%';
+                    len + 1
+                } else {
+                    let mut left_buf = itoa::Buffer::new();
+                    let left_text = left_buf.format(left);
+                    bytes[..left_text.len()].copy_from_slice(left_text.as_bytes());
+                    left_text.len()
+                };
+                let text = std::str::from_utf8(&bytes[..len]).unwrap_or("");
+                let color = if colored_durability {
+                    durability_color(fraction)
+                } else {
+                    p.ink
+                };
+                p.text(19.0, y + 4.0, text, color);
+            }
+        } else if stack.count > 1 {
             p.text(
                 19.0,
                 y + 4.0,
-                &left.max(0).to_string(),
-                durability_color(fraction),
+                itoa::Buffer::new().format(i32::from(stack.count)),
+                p.ink,
             );
-        } else if stack.count > 1 {
-            p.text(19.0, y + 4.0, &stack.count.to_string(), p.ink);
         }
     }
     Some(())
@@ -1132,7 +1188,9 @@ fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> 
             continue;
         };
         let x = if icons { 21.0 } else { 0.0 };
-        if icons && let Some(icon) = kind.icon {
+        if icons && let Some(src) = line.sprite {
+            p.sprite(0.0, y, 18.0, src);
+        } else if icons && let Some(icon) = kind.icon {
             let src = [
                 (GUI_INVENTORY.x + u32::from(icon % 8) * 18) as f32,
                 (GUI_INVENTORY.y + 198 + u32::from(icon / 8) * 18) as f32,

@@ -251,6 +251,16 @@ impl EntityStore {
         true
     }
 
+    /// Puts an entity the local player moves itself (the boat it steers) where it went.
+    pub fn place(&mut self, id: i32, position: [f64; 3], yaw: f32) -> bool {
+        let Some(e) = self.entities.get_mut(&id) else {
+            return false;
+        };
+        e.position = position;
+        e.yaw = yaw;
+        true
+    }
+
     pub fn set_passengers(&mut self, p: &SetPassengers) -> bool {
         let Some(e) = self.entities.get_mut(&p.entity_id) else {
             return false;

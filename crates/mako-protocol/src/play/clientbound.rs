@@ -467,6 +467,20 @@ impl ChunkData {
         chunk::decode_column(&self.data, self.mask, self.ground_up, sky_light)
     }
 
+    /// The column to apply, tolerating a packet whose data is shorter than its mask says (some
+    /// servers send these, e.g. as a bot check): a new column without its data loads as empty, an
+    /// update without its data changes nothing (`None`). Other malformed data is still an error.
+    pub fn column_or_empty(&self, sky_light: bool) -> Result<Option<Column>> {
+        match self.column(sky_light) {
+            Ok(column) => Ok(Some(column)),
+            Err(crate::error::Error::ChunkDataLength { .. }) if self.ground_up => {
+                Ok(Some(Column::empty()))
+            }
+            Err(crate::error::Error::ChunkDataLength { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn from_column(pos: ColumnPos, column: &Column, ground_up: bool, sky_light: bool) -> Self {
         let (mask, data) = chunk::encode_column(column, ground_up, sky_light);
         Self {

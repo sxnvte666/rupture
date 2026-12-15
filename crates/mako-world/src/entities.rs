@@ -137,6 +137,10 @@ pub struct Entity {
     pub bed: Option<[i32; 3]>,
     pub owner: Option<u128>,
     pub smooth: Smoothed,
+    /// Which spawn put this entity in the world; every `Entities::spawn`
+    /// gets a new number, also when the id is reused. Lets the client start
+    /// fresh animation state for a respawned entity.
+    pub spawn: u32,
 }
 
 impl Entity {
@@ -167,6 +171,7 @@ impl Entity {
             bed: None,
             owner: None,
             smooth: Smoothed::at(pos, yaw, pitch),
+            spawn: 0,
         }
     }
 
@@ -285,6 +290,10 @@ pub fn angle_degrees(angle: i8) -> f32 {
     f32::from(angle) * 360.0 / 256.0
 }
 
+/// The id an Attach Entity packet uses for "nobody". Other negative ids are real: entity ids are
+/// var ints on the wire, so ids above 2^31 arrive as negative `i32`s (antibot servers use them).
+pub const NO_ENTITY: i32 = -1;
+
 #[derive(Debug, Default)]
 pub struct Entities {
     by_id: FxHashMap<i32, Entity>,
@@ -292,6 +301,7 @@ pub struct Entities {
     names: FxHashMap<i32, String>,
     riders: FxHashMap<i32, i32>,
     driven: Option<i32>,
+    spawns: u32,
 }
 
 impl Entities {
@@ -312,6 +322,8 @@ impl Entities {
         }
         entity.smooth = Smoothed::at(entity.pos, entity.yaw, entity.pitch);
         entity.smooth.driven = self.driven == Some(id);
+        self.spawns = self.spawns.wrapping_add(1);
+        entity.spawn = self.spawns;
         let new_vehicle = entity.vehicle;
         self.trails.remove(&id);
         self.names.remove(&id);
@@ -548,7 +560,7 @@ impl Entities {
 
     pub fn attach(&mut self, id: i32, holder: i32, leash: bool) {
         if let Some(e) = self.by_id.get_mut(&id) {
-            e.leash = (leash && holder >= 0).then_some(holder);
+            e.leash = (leash && holder != NO_ENTITY).then_some(holder);
         }
     }
 
@@ -557,7 +569,7 @@ impl Entities {
             return;
         };
         let old_v = e.vehicle;
-        let new_v = (vehicle >= 0).then_some(vehicle);
+        let new_v = (vehicle != NO_ENTITY).then_some(vehicle);
         if old_v == new_v {
             return;
         }
@@ -919,6 +931,19 @@ mod meta_tests {
         entities.set_vehicle(1, 2);
         entities.remove(1);
         assert!(entities.rider_of(2).is_none());
+    }
+
+    #[test]
+    fn a_vehicle_with_a_negative_id_is_still_a_vehicle() {
+        // Strafe's antibot seats the player in a boat with id 0xca7884ca (negative as an i32).
+        let id = 0xca78_84ca_u32 as i32;
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 54 }));
+        entities.spawn(id, at(EntityKind::Object { kind: 1, data: 0 }));
+        entities.set_vehicle(1, id);
+        assert_eq!(entities.rider_of(id).map(|(rider, _)| rider), Some(1));
+        entities.attach(1, id, true);
+        assert_eq!(entities.get(1).and_then(|e| e.leash), Some(id));
     }
 
     #[test]

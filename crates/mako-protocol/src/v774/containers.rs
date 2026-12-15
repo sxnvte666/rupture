@@ -5,16 +5,11 @@
 use std::io::Read;
 
 use super::configuration::whole_body;
-use super::hud::{bounded_count, check_len};
 use super::slot::{HolderSet, MAX_SLOT_DEPTH, RegistryHolder, Slot, TrimPatternData};
+use super::{read_count, write_count};
 use crate::codec::{MAX_STRING_CHARS, read_string, read_var_int, write_string, write_var_int};
 use crate::error::{Error, Result};
 use crate::packet::Packet;
-
-pub const MAX_PROPERTY_SETS: usize = 1024;
-pub const MAX_PROPERTY_SET_ITEMS: usize = 8192;
-pub const MAX_STONECUTTER_RECIPES: usize = 8192;
-pub const MAX_COMPOSITE_DISPLAYS: usize = 256;
 
 /// How a recipe shows an item (`SlotDisplay`). The stonecutter list only
 /// needs the shown result; every variant is read so the packet stays in step.
@@ -63,7 +58,7 @@ impl SlotDisplay {
                 remainder: nested(r)?,
             },
             7 => {
-                let count = bounded_count(r, MAX_COMPOSITE_DISPLAYS)?;
+                let count = read_count(r, 1)?;
                 let mut all = Vec::with_capacity(count.min(16));
                 for _ in 0..count {
                     all.push(Self::read_depth(r, depth + 1)?);
@@ -112,7 +107,7 @@ impl SlotDisplay {
             }
             Self::Composite(all) => {
                 write_var_int(out, 7);
-                write_var_int(out, check_len(all.len(), MAX_COMPOSITE_DISPLAYS)?);
+                write_count(out, all.len())?;
                 for display in all {
                     display.write(out)?;
                 }
@@ -160,18 +155,15 @@ pub mod clientbound {
         const ID: i32 = 0x83;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_var_int(out, check_len(self.property_sets.len(), MAX_PROPERTY_SETS)?);
+            write_count(out, self.property_sets.len())?;
             for set in &self.property_sets {
                 write_string(out, &set.name, MAX_STRING_CHARS)?;
-                write_var_int(out, check_len(set.items.len(), MAX_PROPERTY_SET_ITEMS)?);
+                write_count(out, set.items.len())?;
                 for &item in &set.items {
                     write_var_int(out, item);
                 }
             }
-            write_var_int(
-                out,
-                check_len(self.stonecutter.len(), MAX_STONECUTTER_RECIPES)?,
-            );
+            write_count(out, self.stonecutter.len())?;
             for recipe in &self.stonecutter {
                 recipe.input.write(out)?;
                 recipe.result.write(out)?;
@@ -181,18 +173,20 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let sets = bounded_count(s, MAX_PROPERTY_SETS)?;
+                // A set is at least a name length and an item count.
+                let sets = read_count(s, 2)?;
                 let mut property_sets = Vec::with_capacity(sets.min(64));
                 for _ in 0..sets {
                     let name = read_string(s, MAX_STRING_CHARS)?;
-                    let count = bounded_count(s, MAX_PROPERTY_SET_ITEMS)?;
+                    let count = read_count(s, 1)?;
                     let mut items = Vec::with_capacity(count.min(256));
                     for _ in 0..count {
                         items.push(read_var_int(s)?);
                     }
                     property_sets.push(PropertySet { name, items });
                 }
-                let recipes = bounded_count(s, MAX_STONECUTTER_RECIPES)?;
+                // A recipe is at least a holder set and a slot display.
+                let recipes = read_count(s, 2)?;
                 let mut stonecutter = Vec::with_capacity(recipes.min(512));
                 for _ in 0..recipes {
                     stonecutter.push(StonecutterRecipe {
@@ -349,8 +343,36 @@ mod tests {
 
         let mut huge = Vec::new();
         write_var_int(&mut huge, DeclareRecipes::ID);
-        write_var_int(&mut huge, MAX_PROPERTY_SETS as i32 + 1);
-        assert!(DeclareRecipes::decode(&huge).is_err());
+        write_var_int(&mut huge, i32::MAX);
+        huge.extend_from_slice(&[0; 6]);
+        assert!(matches!(
+            DeclareRecipes::decode(&huge),
+            Err(Error::TooManyEntries { max: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn datapack_sized_recipe_lists_decode() {
+        let packet = DeclareRecipes {
+            property_sets: vec![PropertySet {
+                name: "minecraft:furnace_input".into(),
+                items: (0..10_000).collect(),
+            }],
+            stonecutter: (0..10_000)
+                .map(|i| StonecutterRecipe {
+                    input: HolderSet::Ids(vec![i]),
+                    result: if i == 0 {
+                        SlotDisplay::Composite(vec![SlotDisplay::Item(1); 300])
+                    } else {
+                        SlotDisplay::Item(i)
+                    },
+                })
+                .collect(),
+        };
+        assert_eq!(
+            DeclareRecipes::decode(&packet.encode().unwrap()).unwrap(),
+            packet
+        );
     }
 
     #[test]

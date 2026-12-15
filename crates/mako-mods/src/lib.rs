@@ -8,10 +8,12 @@ mod crosshair;
 mod features;
 mod fly_boost;
 mod freelook;
+mod game_theme;
 mod glint;
 mod hit_particles;
 pub mod keys;
 mod kill_sounds;
+mod launcher_theme;
 mod menu_blur;
 mod motion_blur;
 mod nick;
@@ -40,10 +42,16 @@ pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use features::{OTHER_FEATURES, ServerFeature, control_ids, server_features};
 pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
+pub use game_theme::GameTheme;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
 pub use hit_particles::HitParticles;
 pub use keys::{Capture, KeyBind, KeyCapture};
 pub use kill_sounds::{KILL_SOUND_EVENTS, KILL_WINDOW, KillTracker, kill_sound_event};
+pub use launcher_theme::{
+    ArtSide, AssetKind, BackgroundFit, BackgroundKind, LauncherArt, LauncherBackground,
+    LauncherGradient, LauncherPalette, LauncherParticles, LauncherSounds, LauncherTheme,
+    ParticleKind,
+};
 pub use menu_blur::MenuBlur;
 pub use motion_blur::{
     Method as MotionBlurMethod, blend_weight, settings as motion_blur_settings, velocity_scale,
@@ -59,7 +67,7 @@ pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
 pub use theme::{
     MAX_CODE_CHARS, MAX_FILE_BYTES, MAX_THEME_BYTES, THEME_CODE_PREFIX, THEME_FILE_EXTENSION,
-    THEME_VERSION, Theme, ThemeError,
+    THEME_VERSION, Theme, ThemeBundle, ThemeError,
 };
 pub use waypoints::{
     MAX_PER_WORLD, MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint, WaypointError, WaypointStore,

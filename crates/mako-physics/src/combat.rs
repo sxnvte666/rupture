@@ -280,6 +280,9 @@ pub struct ClickEnv<'a> {
     pub yaw: f32,
     pub pitch: f32,
     pub adventure: bool,
+    /// A 1.8.9 spectator's left click on a block only swings (no dig packets) and a right click on one
+    /// sends the use packet and swings without changing anything (gate_spectator_clicks trace).
+    pub spectator: bool,
     pub local: bool,
     pub own_id: Option<i32>,
     pub own_uuid: Option<u128>,
@@ -454,6 +457,7 @@ impl Clicker {
             out.push(ClickAction::Swing);
             match *pick {
                 Pick::Entity { id, player, .. } => out.push(ClickAction::Attack { id, player }),
+                Pick::Block { .. } if env.spectator => {}
                 Pick::Block { block, face, .. } => {
                     let id = world.block(block[0], block[1], block[2]).id();
                     if id != 0 {
@@ -484,7 +488,7 @@ impl Clicker {
             return;
         }
         match *pick {
-            Pick::Block { block, face, .. } if held => {
+            Pick::Block { block, face, .. } if held && !env.spectator => {
                 let id = world.block(block[0], block[1], block[2]).id();
                 if id != 0 && self.damage_block(world, block, face, id, env, out) {
                     if world.block(block[0], block[1], block[2]).id() != 0 {
@@ -549,6 +553,18 @@ impl Clicker {
                     let offsets = [0, 1, 2].map(|axis| (pos[axis] - f64::from(block[axis])) as f32);
                     let cursor = offsets.map(|offset| (offset * 16.0f32) as i32 as u8);
                     let stack = world.inventory.held().cloned();
+                    if env.spectator {
+                        // A spectator changes nothing here: the real 1.8.9 client sends the use packet and
+                        // swings, even with an empty hand on stone (gate_spectator_clicks tick 11).
+                        out.push(ClickAction::UseOnBlock {
+                            block,
+                            face,
+                            cursor,
+                            stack,
+                        });
+                        out.push(ClickAction::Swing);
+                        return;
+                    }
                     if !(env.sneaking && stack.is_some()) {
                         let activator = Activator {
                             yaw: env.yaw,
@@ -2114,6 +2130,7 @@ mod sound_tests {
             yaw: 0.0,
             pitch: 0.0,
             adventure: false,
+            spectator: false,
             local: false,
             own_id: None,
             own_uuid: None,
@@ -2181,6 +2198,27 @@ mod sound_tests {
                 .count();
         }
         digs
+    }
+
+    #[test]
+    fn a_spectator_left_click_on_a_block_only_swings() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let env = ClickEnv {
+            spectator: true,
+            ..env(false)
+        };
+        let mut out = Vec::new();
+        for n in 0..10 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: n < 5,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env, &mut out);
+        }
+        assert_eq!(out, vec![ClickAction::Swing]);
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
     }
 
     #[test]
@@ -3009,6 +3047,7 @@ mod interaction_tests {
             yaw: 0.0,
             pitch: 90.0,
             adventure: false,
+            spectator: false,
             local: false,
             own_id: Some(9),
             own_uuid: None,

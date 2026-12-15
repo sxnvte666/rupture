@@ -1,0 +1,65 @@
+{
+ "name": "server_minecart",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "all_packets": true,
+ "blocks": [
+  {
+   "from": [
+    -8,
+    3,
+    -8
+   ],
+   "to": [
+    8,
+    3,
+    60
+   ],
+   "state": "minecraft:stone"
+  },
+  {
+   "from": [
+    0,
+    4,
+    -6
+   ],
+   "to": [
+    0,
+    4,
+    50
+   ],
+   "state": "minecraft:rail[shape=north_south]"
+  }
+ ],
+ "events": [
+  {
+   "tick": 2,
+   "server_mount": {
+    "type": "object",
+    "name": "minecraft:minecart",
+    "x": 0.5,
+    "y": 4.0,
+    "z": 0.5
+   }
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 10,
+   "keys": ""
+  },
+  {
+   "ticks": 40,
+   "keys": "W"
+  },
+  {
+   "ticks": 30,
+   "keys": ""
+  }
+ ]
+}

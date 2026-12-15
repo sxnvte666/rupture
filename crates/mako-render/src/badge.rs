@@ -4,7 +4,7 @@ pub const BADGE_WIDTH: f32 = 10.0;
 pub const BADGE_ADVANCE: f32 = 12.0;
 
 const CELL: f32 = 0.125;
-const LIGHT: Color = [238.0 / 255.0, 244.0 / 255.0, 250.0 / 255.0, 1.0];
+pub const BADGE_LIGHT: Color = [238.0 / 255.0, 244.0 / 255.0, 250.0 / 255.0, 1.0];
 const BLUE: Color = [7.0 / 255.0, 114.0 / 255.0, 254.0 / 255.0, 1.0];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,86 +27,86 @@ const fn run(x: u8, y: u8, width: u8, height: u8, color: Color) -> BadgeRun {
 }
 
 pub const BADGE_RUNS: [BadgeRun; 97] = [
-    run(25, 0, 5, 1, LIGHT),
-    run(25, 1, 8, 1, LIGHT),
-    run(26, 2, 9, 1, LIGHT),
-    run(26, 3, 11, 1, LIGHT),
-    run(27, 4, 12, 1, LIGHT),
-    run(27, 5, 13, 1, LIGHT),
-    run(28, 6, 14, 1, LIGHT),
-    run(28, 7, 15, 1, LIGHT),
-    run(28, 8, 16, 1, LIGHT),
-    run(56, 8, 11, 1, LIGHT),
-    run(28, 9, 17, 1, LIGHT),
-    run(49, 9, 25, 1, LIGHT),
-    run(29, 10, 49, 1, LIGHT),
-    run(29, 11, 51, 1, LIGHT),
-    run(29, 12, 33, 1, LIGHT),
+    run(25, 0, 5, 1, BADGE_LIGHT),
+    run(25, 1, 8, 1, BADGE_LIGHT),
+    run(26, 2, 9, 1, BADGE_LIGHT),
+    run(26, 3, 11, 1, BADGE_LIGHT),
+    run(27, 4, 12, 1, BADGE_LIGHT),
+    run(27, 5, 13, 1, BADGE_LIGHT),
+    run(28, 6, 14, 1, BADGE_LIGHT),
+    run(28, 7, 15, 1, BADGE_LIGHT),
+    run(28, 8, 16, 1, BADGE_LIGHT),
+    run(56, 8, 11, 1, BADGE_LIGHT),
+    run(28, 9, 17, 1, BADGE_LIGHT),
+    run(49, 9, 25, 1, BADGE_LIGHT),
+    run(29, 10, 49, 1, BADGE_LIGHT),
+    run(29, 11, 51, 1, BADGE_LIGHT),
+    run(29, 12, 33, 1, BADGE_LIGHT),
     run(62, 12, 1, 1, BLUE),
-    run(63, 12, 17, 1, LIGHT),
-    run(29, 13, 34, 1, LIGHT),
+    run(63, 12, 17, 1, BADGE_LIGHT),
+    run(29, 13, 34, 1, BADGE_LIGHT),
     run(63, 13, 7, 1, BLUE),
-    run(70, 13, 10, 1, LIGHT),
-    run(29, 14, 36, 1, LIGHT),
+    run(70, 13, 10, 1, BADGE_LIGHT),
+    run(29, 14, 36, 1, BADGE_LIGHT),
     run(65, 14, 1, 1, BLUE),
-    run(66, 14, 12, 1, LIGHT),
+    run(66, 14, 12, 1, BADGE_LIGHT),
     run(78, 14, 2, 1, BLUE),
-    run(29, 15, 47, 1, LIGHT),
+    run(29, 15, 47, 1, BADGE_LIGHT),
     run(76, 15, 3, 1, BLUE),
-    run(28, 16, 46, 1, LIGHT),
+    run(28, 16, 46, 1, BADGE_LIGHT),
     run(74, 16, 4, 1, BLUE),
-    run(26, 17, 44, 1, LIGHT),
+    run(26, 17, 44, 1, BADGE_LIGHT),
     run(71, 17, 6, 1, BLUE),
-    run(24, 18, 43, 1, LIGHT),
+    run(24, 18, 43, 1, BADGE_LIGHT),
     run(70, 18, 6, 1, BLUE),
-    run(23, 19, 30, 1, LIGHT),
+    run(23, 19, 30, 1, BADGE_LIGHT),
     run(68, 19, 7, 1, BLUE),
-    run(21, 20, 25, 1, LIGHT),
+    run(21, 20, 25, 1, BADGE_LIGHT),
     run(65, 20, 8, 1, BLUE),
-    run(19, 21, 22, 1, LIGHT),
+    run(19, 21, 22, 1, BADGE_LIGHT),
     run(58, 21, 14, 1, BLUE),
-    run(18, 22, 19, 1, LIGHT),
+    run(18, 22, 19, 1, BADGE_LIGHT),
     run(52, 22, 18, 1, BLUE),
-    run(17, 23, 16, 1, LIGHT),
+    run(17, 23, 16, 1, BADGE_LIGHT),
     run(48, 23, 20, 1, BLUE),
-    run(15, 24, 15, 1, LIGHT),
+    run(15, 24, 15, 1, BADGE_LIGHT),
     run(46, 24, 21, 1, BLUE),
-    run(14, 25, 13, 1, LIGHT),
+    run(14, 25, 13, 1, BADGE_LIGHT),
     run(44, 25, 20, 1, BLUE),
-    run(13, 26, 11, 1, LIGHT),
+    run(13, 26, 11, 1, BADGE_LIGHT),
     run(43, 26, 19, 1, BLUE),
-    run(11, 27, 10, 1, LIGHT),
+    run(11, 27, 10, 1, BADGE_LIGHT),
     run(32, 27, 1, 1, BLUE),
     run(42, 27, 18, 1, BLUE),
-    run(10, 28, 9, 1, LIGHT),
+    run(10, 28, 9, 1, BADGE_LIGHT),
     run(28, 28, 5, 1, BLUE),
     run(40, 28, 17, 1, BLUE),
-    run(9, 29, 8, 1, LIGHT),
+    run(9, 29, 8, 1, BADGE_LIGHT),
     run(25, 29, 8, 1, BLUE),
     run(40, 29, 14, 1, BLUE),
-    run(8, 30, 6, 1, LIGHT),
+    run(8, 30, 6, 1, BADGE_LIGHT),
     run(22, 30, 11, 1, BLUE),
     run(39, 30, 13, 1, BLUE),
-    run(7, 31, 6, 1, LIGHT),
+    run(7, 31, 6, 1, BADGE_LIGHT),
     run(20, 31, 13, 1, BLUE),
     run(38, 31, 12, 1, BLUE),
-    run(6, 32, 5, 1, LIGHT),
+    run(6, 32, 5, 1, BADGE_LIGHT),
     run(17, 32, 16, 1, BLUE),
     run(37, 32, 12, 1, BLUE),
-    run(5, 33, 4, 1, LIGHT),
+    run(5, 33, 4, 1, BADGE_LIGHT),
     run(14, 33, 19, 1, BLUE),
     run(37, 33, 10, 1, BLUE),
-    run(4, 34, 3, 1, LIGHT),
+    run(4, 34, 3, 1, BADGE_LIGHT),
     run(12, 34, 21, 1, BLUE),
     run(36, 34, 10, 1, BLUE),
-    run(3, 35, 2, 1, LIGHT),
+    run(3, 35, 2, 1, BADGE_LIGHT),
     run(10, 35, 24, 1, BLUE),
     run(36, 35, 9, 1, BLUE),
-    run(2, 36, 2, 1, LIGHT),
+    run(2, 36, 2, 1, BADGE_LIGHT),
     run(8, 36, 4, 1, BLUE),
     run(23, 36, 11, 1, BLUE),
     run(35, 36, 10, 1, BLUE),
-    run(1, 37, 1, 1, LIGHT),
+    run(1, 37, 1, 1, BADGE_LIGHT),
     run(6, 37, 2, 1, BLUE),
     run(25, 37, 19, 1, BLUE),
     run(27, 38, 17, 1, BLUE),
@@ -141,7 +141,7 @@ mod tests {
     fn the_runs_fit_the_badge_box_and_never_overlap() {
         let mut covered = vec![[false; COLUMNS]; ROWS];
         for run in BADGE_RUNS {
-            assert!(run.color == LIGHT || run.color == BLUE);
+            assert!(run.color == BADGE_LIGHT || run.color == BLUE);
             assert!(run.x >= 0.0 && run.x + run.width <= BADGE_WIDTH);
             assert!(run.width > 0.0 && run.height > 0.0);
             let (x, y) = (cell(run.x), cell(run.y));
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn the_badge_uses_both_logo_colors() {
-        assert!(BADGE_RUNS.iter().any(|run| run.color == LIGHT));
+        assert!(BADGE_RUNS.iter().any(|run| run.color == BADGE_LIGHT));
         assert!(BADGE_RUNS.iter().any(|run| run.color == BLUE));
     }
 }

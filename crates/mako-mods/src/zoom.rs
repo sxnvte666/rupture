@@ -50,6 +50,10 @@ impl Zoom {
         self.held = held;
     }
 
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
     pub fn scroll(&mut self, lines: f32) -> bool {
         if !self.held || !self.scroll_enabled {
             return false;

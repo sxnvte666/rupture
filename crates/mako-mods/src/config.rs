@@ -434,6 +434,24 @@ fn migrate_item_positions(info: &ModInfo, values: &Map<String, Value>, slots: &m
     }
 }
 
+fn migrate_armor_durability(
+    info: &ModInfo,
+    values: &Map<String, Value>,
+    slots: &mut [SettingValue],
+) {
+    if values.get("durability").and_then(Value::as_bool) != Some(false) {
+        return;
+    }
+    if let Some((index, _)) = info
+        .settings
+        .iter()
+        .enumerate()
+        .find(|(_, def)| def.key == "durability")
+    {
+        slots[index] = SettingValue::Choice(4);
+    }
+}
+
 impl ModConfig {
     fn index(id: &str) -> Option<usize> {
         BUILTIN.iter().position(|m| m.id == id)
@@ -520,6 +538,9 @@ impl ModConfig {
                 }
                 if info.id == OLD_ANIMATIONS {
                     migrate_item_positions(info, values, &mut state.values);
+                }
+                if info.id == crate::ARMOR_STATUS {
+                    migrate_armor_durability(info, values, &mut state.values);
                 }
             }
             if info.id == NICK_HIDER

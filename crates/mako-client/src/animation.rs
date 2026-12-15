@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
+use mako_render::CapeShape;
 use mako_world::{Entities, Entity, EntityKind, FixedPos};
 
+use crate::cape_cloth::CapeCloth;
 use crate::net::EntityEvent;
 use crate::sim::TICK_SECONDS;
 
@@ -25,11 +27,6 @@ const BODY_TURN: f32 = 0.3;
 const BODY_LIMIT: f32 = 75.0;
 const BODY_CATCH_UP: f32 = 0.2;
 const MOVING_SQ: f64 = 0.0025;
-const CHASE_SNAP: f64 = 10.0;
-const CHASE_FOLLOW: f64 = 0.25;
-const BOB_LIMIT: f64 = 0.1;
-const BOB_FOLLOW: f32 = 0.4;
-const WALK_SCALE: f64 = 0.6;
 
 pub fn wrap_degrees(angle: f32) -> f32 {
     let a = angle % 360.0;
@@ -49,6 +46,9 @@ fn lerp_angle(from: f32, to: f32, t: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub position: Vec3,
+    /// `position` in f64: subtract the render origin from this, not from
+    /// `position`, for anything drawn (f32 has 1/16 block steps at 900,000).
+    pub exact: DVec3,
     pub body_yaw: f32,
     pub head_yaw: f32,
     pub pitch: f32,
@@ -62,14 +62,13 @@ pub struct Sample {
     pub rear: f32,
     pub shake: f32,
     pub hit: f32,
-    pub chase: [f64; 3],
-    pub walked: f32,
-    pub bob: f32,
+    pub cape: CapeShape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
     kind: EntityKind,
+    spawn: u32,
     seen: (FixedPos, i8, i8),
     target: [f64; 3],
     target_yaw: f32,
@@ -102,13 +101,7 @@ pub struct Motion {
     hit_time: i32,
     seen_hit: i32,
     age: u32,
-    local: bool,
-    chase: [f64; 3],
-    prev_chase: [f64; 3],
-    walked: f32,
-    prev_walked: f32,
-    bob: f32,
-    prev_bob: f32,
+    cloth: CapeCloth,
 }
 
 fn blocks(pos: FixedPos) -> [f64; 3] {
@@ -124,6 +117,7 @@ impl Motion {
         let head_yaw = entity.head_yaw_degrees();
         Self {
             kind: entity.kind,
+            spawn: entity.spawn,
             seen: (entity.pos, entity.yaw, entity.pitch),
             target: pos,
             target_yaw: yaw,
@@ -156,13 +150,7 @@ impl Motion {
             hit_time: 0,
             seen_hit: 0,
             age: 0,
-            local: false,
-            chase: pos,
-            prev_chase: pos,
-            walked: 0.0,
-            prev_walked: 0.0,
-            bob: 0.0,
-            prev_bob: 0.0,
+            cloth: CapeCloth::new(pos, yaw),
         }
     }
 
@@ -237,7 +225,10 @@ impl Motion {
         self.limb_amount += (speed - self.limb_amount) * 0.4;
         self.limb_swing += self.limb_amount;
 
-        self.follow_cape(entity, moved_sq.sqrt());
+        if matches!(entity.kind, EntityKind::Player { .. }) {
+            self.cloth
+                .tick(self.pos, self.body_yaw, entity.is_sneaking());
+        }
 
         if self.hurt_time > 0 {
             self.hurt_time -= 1;
@@ -280,34 +271,6 @@ impl Motion {
         self.age = self.age.wrapping_add(1);
     }
 
-    fn follow_cape(&mut self, entity: &Entity, moved: f64) {
-        self.prev_chase = self.chase;
-        for ((chase, prev), pos) in self
-            .chase
-            .iter_mut()
-            .zip(&mut self.prev_chase)
-            .zip(self.pos)
-        {
-            let delta = pos - *chase;
-            if delta.abs() > CHASE_SNAP {
-                *chase = pos;
-                *prev = pos;
-            }
-            *chase += delta * CHASE_FOLLOW;
-        }
-        self.prev_walked = self.walked;
-        if self.local && !(entity.on_ground && entity.is_sneaking()) {
-            self.walked += (moved * WALK_SCALE) as f32;
-        }
-        self.prev_bob = self.bob;
-        let target = if entity.on_ground {
-            moved.min(BOB_LIMIT) as f32
-        } else {
-            0.0
-        };
-        self.bob += (target - self.bob) * BOB_FOLLOW;
-    }
-
     fn turn_body(&mut self, facing: f32) {
         self.body_yaw += wrap_degrees(facing - self.body_yaw) * BODY_TURN;
         let offset = wrap_degrees(self.yaw - self.body_yaw).clamp(-BODY_LIMIT, BODY_LIMIT);
@@ -327,12 +290,14 @@ impl Motion {
         }
         let limb_amount =
             (self.prev_limb_amount + (self.limb_amount - self.prev_limb_amount) * t).min(1.0);
+        let exact = DVec3::new(
+            lerp(self.prev_pos[0], self.pos[0]),
+            lerp(self.prev_pos[1], self.pos[1]),
+            lerp(self.prev_pos[2], self.pos[2]),
+        );
         Sample {
-            position: Vec3::new(
-                lerp(self.prev_pos[0], self.pos[0]) as f32,
-                lerp(self.prev_pos[1], self.pos[1]) as f32,
-                lerp(self.prev_pos[2], self.pos[2]) as f32,
-            ),
+            position: exact.as_vec3(),
+            exact,
             body_yaw,
             head_yaw: wrap_degrees(head_yaw - body_yaw),
             pitch: self.prev_pitch + (self.pitch - self.prev_pitch) * t,
@@ -354,11 +319,7 @@ impl Motion {
             hit: (self.hit_time as f32 - t).max(0.0),
             swell: (self.prev_fuse as f32 + (self.fuse - self.prev_fuse) as f32 * t) / FUSE_SCALE,
             rear: self.prev_rear + (self.rear - self.prev_rear) * t,
-            chase: std::array::from_fn(|i| {
-                lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
-            }),
-            walked: self.prev_walked + (self.walked - self.prev_walked) * t,
-            bob: self.prev_bob + (self.bob - self.prev_bob) * t,
+            cape: self.cloth.sample(t, self.age as f32 + t),
         }
     }
 }
@@ -367,7 +328,6 @@ impl Motion {
 pub struct Animator {
     accumulator: f64,
     motions: HashMap<i32, Motion>,
-    local: Option<i32>,
     dead: Vec<i32>,
 }
 
@@ -382,25 +342,20 @@ impl Animator {
         self.accumulator = 0.0;
     }
 
-    pub fn set_local(&mut self, id: i32) {
-        self.local = Some(id);
-    }
-
     pub fn track(&mut self, entities: &Entities) {
         self.motions
             .retain(|id, _| entities.get(*id).is_some_and(animated));
         for (id, entity) in entities.iter() {
             if animated(entity) {
-                let local = self.local == Some(*id);
-                let motion = self.motions.entry(*id).or_insert_with(|| Motion {
-                    local,
-                    ..Motion::new(entity)
-                });
-                if motion.kind != entity.kind {
-                    *motion = Motion {
-                        local,
-                        ..Motion::new(entity)
-                    };
+                let motion = self
+                    .motions
+                    .entry(*id)
+                    .or_insert_with(|| Motion::new(entity));
+                // A new spawn under the same id (respawn, or Destroy and Spawn
+                // in one batch) starts over: otherwise a death animation left
+                // from before would end and remove the respawned entity.
+                if motion.kind != entity.kind || motion.spawn != entity.spawn {
+                    *motion = Motion::new(entity);
                 }
             }
         }
@@ -561,6 +516,24 @@ mod tests {
         let s = motion.sample(1.0);
         assert_eq!(s.death, 1.0);
         assert!(s.hurt);
+    }
+
+    #[test]
+    fn a_respawn_under_the_same_id_ends_the_old_death() {
+        let mut entities = Entities::default();
+        entities.spawn(5, player_at(0, 0, 0, 0));
+        let mut animator = Animator::default();
+        animator.track(&entities);
+        animator.event(5, EntityEvent::Death);
+        animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        entities.remove(5);
+        entities.spawn(5, player_at(0, 0, 0, 0));
+        animator.track(&entities);
+        for _ in 0..3 {
+            animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        }
+        assert!(animator.take_dead().is_empty());
+        assert_eq!(animator.get(5).unwrap().sample(0.0).death, 0.0);
     }
 
     #[test]

@@ -80,7 +80,13 @@ final class Scenario {
 		Attribute attribute;
 		String gamemode;
 		Boolean mount;
+		/** With mount: the server's boat spawns this many blocks above the player instead of just below. */
+		@SerializedName("mount_above")
+		Double mountAbove;
 		Boolean dismount;
+		/** The server sends a swing Animation (0) for the player's own entity. */
+		@SerializedName("self_swing")
+		Boolean selfSwing;
 		Ui ui;
 		Window open;
 		Stack set;
@@ -275,8 +281,8 @@ final class Scenario {
 					|| event.particle.velocity.length != 3 || event.particle.repeat < 1)) {
 				throw new IllegalStateException(file + ": particle needs at [x, y, z], velocity [x, y, z] and repeat >= 1");
 			}
-			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
-				throw new IllegalStateException(file + ": event held slot needs 0..8");
+			if (event.heldSlot != null && (event.heldSlot < -1 || event.heldSlot > 8)) {
+				throw new IllegalStateException(file + ": event held slot needs -1..8");
 			}
 			if (event.explosion != null && (event.explosion.at == null || event.explosion.at.length != 3)) {
 				throw new IllegalStateException(file + ": explosion needs at [x, y, z]");

@@ -1,0 +1,65 @@
+{
+ "name": "ride_boat_idle",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "settle": 40,
+ "blocks": [
+  {
+   "from": [
+    -9,
+    2,
+    -9
+   ],
+   "to": [
+    9,
+    2,
+    61
+   ],
+   "state": "minecraft:stone"
+  },
+  {
+   "from": [
+    -9,
+    3,
+    -9
+   ],
+   "to": [
+    9,
+    3,
+    61
+   ],
+   "state": "minecraft:stone"
+  },
+  {
+   "from": [
+    -8,
+    3,
+    -8
+   ],
+   "to": [
+    8,
+    3,
+    60
+   ],
+   "state": "minecraft:water[level=0]"
+  }
+ ],
+ "mount": {
+  "type": "object",
+  "name": "minecraft:oak_boat",
+  "x": 0.5,
+  "y": 3.8,
+  "z": 0.5
+ },
+ "steps": [
+  {
+   "ticks": 40,
+   "keys": ""
+  }
+ ]
+}

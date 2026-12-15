@@ -20,6 +20,12 @@ const SOURCE_VOICE: i32 = 9;
 const SOURCE_UI: i32 = 10;
 const PICKUP_EVENT: &str = "entity.item.pickup";
 const PICKUP_VOLUME: f32 = 0.2;
+const THUNDER_EVENT: &str = "entity.lightning_bolt.thunder";
+const THUNDER_VOLUME: f32 = 10_000.0;
+const THUNDER_PITCH: f32 = 0.8;
+const IMPACT_EVENT: &str = "entity.lightning_bolt.impact";
+const IMPACT_VOLUME: f32 = 2.0;
+const IMPACT_PITCH: f32 = 0.5;
 
 pub struct Sounds {
     audio: Audio,
@@ -206,6 +212,27 @@ impl Sounds {
             seed: None,
             range: None,
         });
+    }
+
+    /// A weather sound the client makes itself (rain falling).
+    pub fn play_weather(&self, event: &str, at: [f64; 3], volume: f32, pitch: f32) {
+        self.play(PlayRequest {
+            event: event.to_string(),
+            at: Some(at),
+            volume,
+            pitch,
+            category: Some(Category::Weather),
+            seed: None,
+            range: None,
+        });
+    }
+
+    /// The thunder clap and the impact crack of a lightning bolt at `at`.
+    pub fn thunder(&mut self, at: [f64; 3]) {
+        let pitch = THUNDER_PITCH + self.roll() * 0.2;
+        self.play_weather(THUNDER_EVENT, at, THUNDER_VOLUME, pitch);
+        let pitch = IMPACT_PITCH + self.roll() * 0.2;
+        self.play_weather(IMPACT_EVENT, at, IMPACT_VOLUME, pitch);
     }
 
     pub fn on_level_event(&self, packet: &LevelEvent, registry: &BlockRegistry) {

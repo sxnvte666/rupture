@@ -19,6 +19,12 @@ final class Scenario {
 	boolean riptide;
 	boolean swim;
 	boolean combat;
+	/** Lists every other serverbound packet by class name too. */
+	@SerializedName("all_packets")
+	boolean allPackets;
+	/** Writes the position and motion of every scenario entity each tick. */
+	@SerializedName("record_targets")
+	boolean recordTargets;
 	@SerializedName("held_state")
 	boolean heldState;
 	int selected;
@@ -74,6 +80,12 @@ final class Scenario {
 		String gamemode;
 		double[] velocity;
 		Boolean mount;
+		/** The integrated server spawns this entity and seats the player on it. */
+		@SerializedName("server_mount")
+		Mount serverMount;
+		/** The integrated server takes the player off its vehicle. */
+		@SerializedName("server_dismount")
+		Boolean serverDismount;
 		@SerializedName("server_motion")
 		double[] serverMotion;
 		@SerializedName("server_mob")
@@ -114,6 +126,8 @@ final class Scenario {
 		double z;
 		float yaw;
 		boolean saddled;
+		/** Horses only: tamed, so a saddled horse takes the rider's keys. */
+		boolean tamed;
 	}
 
 	static final class Target {
@@ -196,6 +210,9 @@ final class Scenario {
 			}
 			if (event.serverMotion != null && event.serverMotion.length != 3) {
 				throw new IllegalStateException(file + ": event server_motion needs [x, y, z]");
+			}
+			if (event.serverMount != null && (event.serverMount.name == null || event.serverMount.name.isEmpty())) {
+				throw new IllegalStateException(file + ": event server_mount needs an entity type name");
 			}
 			if (event.serverMob != null && (event.serverMob.name == null || event.serverMob.name.isEmpty())) {
 				throw new IllegalStateException(file + ": event server_mob needs an entity type name");

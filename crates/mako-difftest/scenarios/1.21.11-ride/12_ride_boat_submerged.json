@@ -1,0 +1,69 @@
+{
+ "name": "ride_boat_submerged",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "settle": 1,
+ "blocks": [
+  {
+   "from": [
+    -9,
+    1,
+    -9
+   ],
+   "to": [
+    9,
+    1,
+    21
+   ],
+   "state": "minecraft:stone"
+  },
+  {
+   "from": [
+    -9,
+    2,
+    -9
+   ],
+   "to": [
+    9,
+    4,
+    21
+   ],
+   "state": "minecraft:stone"
+  },
+  {
+   "from": [
+    -8,
+    2,
+    -8
+   ],
+   "to": [
+    8,
+    4,
+    20
+   ],
+   "state": "minecraft:water[level=0]"
+  }
+ ],
+ "mount": {
+  "type": "object",
+  "name": "minecraft:oak_boat",
+  "x": 0.5,
+  "y": 2.2,
+  "z": 0.5
+ },
+ "steps": [
+  {
+   "ticks": 40,
+   "keys": ""
+  },
+  {
+   "ticks": 20,
+   "keys": "W"
+  }
+ ]
+}

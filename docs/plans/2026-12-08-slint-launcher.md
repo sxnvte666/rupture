@@ -93,10 +93,16 @@ One pull request per row. Each UI pull request has screenshots from the `--scree
 | 10 | Servers | Saved servers, add, edit, remove, ping |
 | 11 | Import and Quick setup | Import detect, preview, apply, undo; Quick setup run and result |
 | 12 | Updates and crashes | Update pill with all states, update dialogs, crash dialog and report |
-| 13 | Packaging | Binary renamed to `mako-launcher`; NSIS installer and AppImage; release scripts and workflows; handover tests; Experimental release 0.2.0 |
+| 13 | Packaging | Binary renamed to `mako-launcher`; NSIS installer and AppImage; release scripts and workflows; handover tests; Experimental release 0.2.0. Built, not released: see "Slint launcher: packaging" in [launcher.md](../launcher.md) |
 | 14 | Remove Tauri | After Stable runs the Slint build: delete the Tauri crate, `launcher/` web code and Tauri tools; update `AGENTS.md`, [03-architecture.md](../03-architecture.md), [launcher.md](../launcher.md), `THIRD_PARTY_NOTICES.md` |
 
 Rows 5 to 12 can be built in parallel once row 4 is merged; each touches its own `.slint` and Rust page module. If the draft home page redesign (#116) is merged first, row 5 ports that design.
+
+## Row 13 notes (2026-12-14)
+
+- The executable name is switched at packaging time (`tools/package-launcher-slint.py` installs `mako-launcher-slint` as `mako-launcher(.exe)`), because the Tauri crate still owns that binary name. Row 14 renames the `[[bin]]`.
+- `cargo-packager` was not used: its NSIS and AppImage output cannot be compared with the Tauri installer without a Windows machine, so the installer is our own NSIS script (`crates/mako-launcher-slint/packaging/windows/installer.nsi`) and the AppImage is made with `appimagetool`.
+- Built and checked on Linux: the NSIS script compiles, the zip, installer and AppDir have the right file sets (tool tests). Still open before 0.2.0, all on real hardware: the Windows handover gate (0.1.x full installer and delta to Slint, then Slint to Slint), the AppImage on a clean machine and its replace of a 0.1.x AppImage, signing with the real keys, and the size of the first Slint exe against the 25 MiB delta limit.
 
 ## Done
 

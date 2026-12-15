@@ -81,11 +81,16 @@ Same skeleton as oracle-189, with modern block states:
 - `events[]`: `tick`, `held_slot`, `effect`, `remove_effect`, `abilities`
   (allow/flying/fly_speed/walk_speed/invulnerable), `attribute`
   (name/uuid/amount/operation/remove), `gamemode`, `velocity` ([x, y, z]
-  applied client-side), `mount` (spawn an oak boat and ride it).
+  applied client-side), `mount` (spawn an oak boat and ride it),
+  `server_mount` (same fields as `mount`: the server spawns the vehicle and
+  seats the player, so Set Passengers and the teleport come from the server),
+  `server_dismount` (`true`: the server takes the player off).
 - `entities[]`: `type` `player` | `mob` | `object`, `name` (entity type id
   for mob/object), `x`, `y`, `z`. Spawned client-side so attack/use packets
   have a real target.
-- `mount`: `name` (entity type id), `x`, `y`, `z`, `yaw`, `saddled`.
+- `mount`: `name` (entity type id), `x`, `y`, `z`, `yaw`, `saddled`, `tamed`.
+- `all_packets`: list the class name of every serverbound packet the recorder
+  does not classify (as `other`), not only in combat scenarios.
 - `inventory` slots are 0..26, the three main inventory rows (the recorder
   writes them into `Inventory` slots 9..35, matching the player menu order);
   `hotbar` slots are 0..8, `armor` slots are 0..3 (feet, legs, chest, head).
@@ -107,7 +112,13 @@ Packet entries classify into `ground` / `position` / `look` /
 `ServerboundPlayerCommandPacket`), `dig` (`ServerboundPlayerActionPacket`
 with `pos`, `face`, `sequence`), `swing`, `use_item`, `use`, `use_entity`,
 `click_window`, `close_window`, `creative_action`, `client_status`,
-`held_item`, `abilities`, `steer` (`ServerboundMoveVehiclePacket`). Entries
+`held_item`, `abilities`, `steer` (`ServerboundMoveVehiclePacket`, always
+with `wire`), `paddle` (`ServerboundPaddleBoatPacket`, always with `wire`).
+While the player rides, each tick also has `vehicle`: position, motion, yaw,
+pitch and ground of the vehicle, plus id and type, and for living mounts
+health, movement speed, jump strength and step height. A tick where the
+player was on a vehicle the scenario spawned but no longer is has
+`left_vehicle`. Entries
 that carry `wire` contain the packet payload re-serialized through the
 packet's `STREAM_CODEC`, excluding the varint packet id — same convention as
 oracle-189's `write(PacketByteBuf)`.

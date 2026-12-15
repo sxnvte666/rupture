@@ -2,7 +2,7 @@
 
 ## Audio libraries
 
-`mako-audio` uses cpal (Apache-2.0) for audio output and lewton (MIT OR Apache-2.0) for Ogg Vorbis decoding, plus crossbeam-queue (MIT OR Apache-2.0). No sound files are shipped; all sounds are read at runtime from the player's own Minecraft install.
+`mako-audio` uses cpal (Apache-2.0) for audio output and lewton (MIT OR Apache-2.0) for Ogg Vorbis decoding, plus crossbeam-queue (MIT OR Apache-2.0). No sound files are shipped; all sounds are read at runtime from the player's own Minecraft install. The Slint launcher reuses the same crate to play the click, hover and launch sounds that a `.makotheme` brings with it; the launcher ships no sounds either.
 
 ## Poppins
 

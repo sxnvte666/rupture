@@ -350,6 +350,46 @@ fn sprint_stops_when_hitting_a_wall() {
     assert!(!p.sprinting);
 }
 
+/// Walks a square for `ticks` ticks so the run never meets the world's edge; returns the tick (counted
+/// from 1) on which sprinting ended, if it did.
+fn sprint_end_in_square(
+    p: &mut Player,
+    world: &World,
+    input: &Input,
+    ticks: usize,
+) -> Option<usize> {
+    for n in 0..ticks {
+        if n % 60 == 0 {
+            p.set_rotation(-90.0 * (n / 60) as f32, 0.0);
+        }
+        let was = p.sprinting;
+        p.tick(world, input);
+        if was && !p.sprinting {
+            return Some(n + 1);
+        }
+    }
+    None
+}
+
+#[test]
+fn double_tap_sprint_ends_after_600_ticks_but_the_sprint_key_keeps_it() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    run(&mut p, &world, &walk(), 1);
+    run(&mut p, &world, &Input::default(), 1);
+    run(&mut p, &world, &walk(), 1);
+    assert!(p.sprinting);
+    assert_eq!(
+        sprint_end_in_square(&mut p, &world, &walk(), 700),
+        Some(600)
+    );
+
+    let mut p = settled(&world);
+    run(&mut p, &world, &sprint(), 1);
+    assert!(p.sprinting);
+    assert_eq!(sprint_end_in_square(&mut p, &world, &sprint(), 700), None);
+}
+
 #[test]
 fn sprint_needs_food_above_six_and_forward_input() {
     let world = flat_world();

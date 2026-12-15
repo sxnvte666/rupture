@@ -375,6 +375,43 @@ impl CollisionWorld for WorldCollider<'_> {
     }
 }
 
+/// A world with the boxes of entities a player stands on and bumps into (boats), on top of
+/// its blocks. Each box shows up in every block cell it overlaps.
+pub struct WithEntityBoxes<'a, W> {
+    pub world: &'a W,
+    pub boxes: &'a [Aabb],
+}
+
+impl<W: CollisionWorld> CollisionWorld for WithEntityBoxes<'_, W> {
+    fn block_physics(&self, x: i32, y: i32, z: i32) -> BlockPhysics {
+        self.world.block_physics(x, y, z)
+    }
+
+    fn block_boxes(&self, x: i32, y: i32, z: i32, out: &mut Vec<Aabb>) {
+        self.world.block_boxes(x, y, z, out);
+        let (bx, by, bz) = (f64::from(x), f64::from(y), f64::from(z));
+        for b in self.boxes {
+            if b.min_x < bx + 1.0
+                && b.max_x > bx
+                && b.min_y < by + 1.0
+                && b.max_y > by
+                && b.min_z < bz + 1.0
+                && b.max_z > bz
+            {
+                out.push(*b);
+            }
+        }
+    }
+
+    fn is_loaded(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        self.world.is_loaded(chunk_x, chunk_z)
+    }
+
+    fn dig_world(&self) -> Option<WorldCollider<'_>> {
+        self.world.dig_world()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CollisionResult {
     pub dx: f64,

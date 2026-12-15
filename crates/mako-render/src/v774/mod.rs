@@ -1,8 +1,10 @@
+pub mod block_entities;
 pub mod entities;
 pub mod hand;
 pub mod mesher;
 pub mod mob_models;
 pub mod models;
+pub mod projectiles;
 
 pub use entities::{
     CELL_SIZE, EntitiesV774, EntityMeshV774, EntityVertex, SHEET_SIZE, SHEET_SLOTS, sheet_uv,
@@ -13,3 +15,6 @@ pub use mob_models::{
     PartAnim, build_quads, mob_model,
 };
 pub use models::{MAX_V774_TILES, ModelSetV774, TintKind, V774Model, V774Quad};
+pub use projectiles::{
+    PROJECTILE_TEX_SIZE, arrow_quads, flight_rotation, shake_tilt, trident_quads,
+};

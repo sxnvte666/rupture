@@ -1,0 +1,43 @@
+{
+ "name": "jc_server_swing_own_arm",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -8,
+    3,
+    -8
+   ],
+   "to": [
+    8,
+    3,
+    8
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 3,
+   "keys": ""
+  },
+  {
+   "ticks": 12,
+   "keys": ""
+  }
+ ],
+ "events": [
+  {
+   "tick": 5,
+   "self_swing": true
+  }
+ ]
+}

@@ -4,6 +4,7 @@ use super::configuration::whole_body;
 use super::login::{ProfileProperty, read_properties_bounded, write_properties_bounded};
 use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
 use super::play::BlockPos;
+use super::{read_count, write_count};
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_byte_array, read_f32, read_f64, read_i8, read_i16, read_i32,
     read_i64, read_string, read_u8, read_uuid, read_var_int, write_bool, write_byte_array,
@@ -13,14 +14,8 @@ use crate::codec::{
 use crate::error::{Error, Result};
 use crate::packet::Packet;
 
-pub const MAX_PLAYERS: usize = 4096;
 pub const MAX_PLAYER_PROPERTIES: usize = 64;
 pub const MAX_CHAT_KEY_BYTES: usize = 4096;
-pub const MAX_REMOVE_ENTITIES: usize = 65_536;
-pub const MAX_PASSENGERS: usize = 1024;
-pub const MAX_MINECART_STEPS: usize = 1024;
-pub const MAX_ATTRIBUTES: usize = 256;
-pub const MAX_ATTRIBUTE_MODIFIERS: usize = 256;
 pub const MAX_CHANGED_SLOTS: usize = 128;
 pub const MAX_HASHED_COMPONENTS: usize = 256;
 
@@ -449,7 +444,7 @@ pub mod clientbound {
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
             write_var_int(out, self.entity_id);
-            write_var_int(out, check_len(self.steps.len(), MAX_MINECART_STEPS)?);
+            write_count(out, self.steps.len())?;
             for step in &self.steps {
                 for v in step.position.into_iter().chain(step.velocity) {
                     write_f32(out, v);
@@ -464,7 +459,8 @@ pub mod clientbound {
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
                 let entity_id = read_var_int(s)?;
-                let count = bounded_count(s, MAX_MINECART_STEPS)?;
+                // Each step is nine floats.
+                let count = read_count(s, 36)?;
                 let mut steps = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
                     steps.push(MinecartStep {
@@ -544,7 +540,7 @@ pub mod clientbound {
         const ID: i32 = 0x43;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_var_int(out, check_len(self.players.len(), MAX_PLAYERS)?);
+            write_count(out, self.players.len())?;
             for &uuid in &self.players {
                 write_uuid(out, uuid);
             }
@@ -553,7 +549,8 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let count = bounded_count(s, MAX_PLAYERS)?;
+                // Each entry starts with a 16 byte UUID.
+                let count = read_count(s, 16)?;
                 let mut players = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
                     players.push(read_uuid(s)?);
@@ -596,7 +593,7 @@ pub mod clientbound {
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
             write_u8(out, self.actions);
-            write_var_int(out, check_len(self.entries.len(), MAX_PLAYERS)?);
+            write_count(out, self.entries.len())?;
             for entry in &self.entries {
                 write_uuid(out, entry.uuid);
                 if self.actions & ACTION_ADD_PLAYER != 0 {
@@ -643,7 +640,8 @@ pub mod clientbound {
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
                 let actions = read_u8(s)?;
-                let count = bounded_count(s, MAX_PLAYERS)?;
+                // Each entry starts with a 16 byte UUID.
+                let count = read_count(s, 16)?;
                 let mut entries = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
                     let uuid = read_uuid(s)?;
@@ -705,7 +703,7 @@ pub mod clientbound {
         const ID: i32 = 0x4b;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_var_int(out, check_len(self.entity_ids.len(), MAX_REMOVE_ENTITIES)?);
+            write_count(out, self.entity_ids.len())?;
             for &id in &self.entity_ids {
                 write_var_int(out, id);
             }
@@ -714,7 +712,7 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let count = bounded_count(s, MAX_REMOVE_ENTITIES)?;
+                let count = read_count(s, 1)?;
                 let mut entity_ids = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     entity_ids.push(read_var_int(s)?);
@@ -810,7 +808,7 @@ pub mod clientbound {
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
             write_var_int(out, self.entity_id);
-            write_var_int(out, check_len(self.passengers.len(), MAX_PASSENGERS)?);
+            write_count(out, self.passengers.len())?;
             for &id in &self.passengers {
                 write_var_int(out, id);
             }
@@ -820,8 +818,8 @@ pub mod clientbound {
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
                 let entity_id = read_var_int(s)?;
-                let count = bounded_count(s, MAX_PASSENGERS)?;
-                let mut passengers = Vec::with_capacity(count);
+                let count = read_count(s, 1)?;
+                let mut passengers = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
                     passengers.push(read_var_int(s)?);
                 }
@@ -899,14 +897,11 @@ pub mod clientbound {
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
             write_var_int(out, self.entity_id);
-            write_var_int(out, check_len(self.attributes.len(), MAX_ATTRIBUTES)?);
+            write_count(out, self.attributes.len())?;
             for attr in &self.attributes {
                 write_var_int(out, attr.id);
                 write_f64(out, attr.base);
-                write_var_int(
-                    out,
-                    check_len(attr.modifiers.len(), MAX_ATTRIBUTE_MODIFIERS)?,
-                );
+                write_count(out, attr.modifiers.len())?;
                 for m in &attr.modifiers {
                     write_string(out, &m.id, MAX_STRING_CHARS)?;
                     write_f64(out, m.amount);
@@ -919,13 +914,15 @@ pub mod clientbound {
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
                 let entity_id = read_var_int(s)?;
-                let attr_count = bounded_count(s, MAX_ATTRIBUTES)?;
-                let mut attributes = Vec::with_capacity(attr_count);
+                // An attribute is at least an id, a double and a modifier count.
+                let attr_count = read_count(s, 10)?;
+                let mut attributes = Vec::with_capacity(attr_count.min(64));
                 for _ in 0..attr_count {
                     let id = read_var_int(s)?;
                     let base = read_f64(s)?;
-                    let mod_count = bounded_count(s, MAX_ATTRIBUTE_MODIFIERS)?;
-                    let mut modifiers = Vec::with_capacity(mod_count);
+                    // A modifier is at least an id length, a double and an operation.
+                    let mod_count = read_count(s, 10)?;
+                    let mut modifiers = Vec::with_capacity(mod_count.min(64));
                     for _ in 0..mod_count {
                         modifiers.push(AttributeModifier {
                             id: read_string(s, MAX_STRING_CHARS)?,
@@ -1365,6 +1362,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tab_list_with_ten_thousand_players_decodes() {
+        let actions = cb::ACTION_ADD_PLAYER | cb::ACTION_UPDATE_LISTED | cb::ACTION_UPDATE_LATENCY;
+        let entries: Vec<cb::PlayerInfoEntry> = (0..10_000u128)
+            .map(|i| cb::PlayerInfoEntry {
+                uuid: i,
+                name: Some(format!("p{i}")),
+                listed: Some(true),
+                latency: Some(20),
+                ..cb::PlayerInfoEntry::default()
+            })
+            .collect();
+        let packet = cb::PlayerInfoUpdate { actions, entries };
+        let decoded = cb::PlayerInfoUpdate::decode(&packet.encode().unwrap()).unwrap();
+        assert_eq!(decoded.entries.len(), 10_000);
+        assert_eq!(decoded, packet);
+
+        let remove = cb::PlayerInfoRemove {
+            players: (0..10_000).collect(),
+        };
+        assert_eq!(
+            cb::PlayerInfoRemove::decode(&remove.encode().unwrap()).unwrap(),
+            remove
+        );
+    }
+
+    #[test]
+    fn tab_list_with_a_lying_length_fails_cleanly() {
+        let mut raw = vec![cb::PlayerInfoUpdate::ID as u8, cb::ACTION_UPDATE_LISTED];
+        write_var_int(&mut raw, i32::MAX);
+        raw.extend_from_slice(&[0; 17]);
+        assert!(matches!(
+            cb::PlayerInfoUpdate::decode(&raw),
+            Err(Error::TooManyEntries { max: 1, .. })
+        ));
+        let mut raw = vec![cb::PlayerInfoRemove::ID as u8];
+        write_var_int(&mut raw, 2);
+        raw.extend_from_slice(&[0; 16]);
+        assert!(matches!(
+            cb::PlayerInfoRemove::decode(&raw),
+            Err(Error::TooManyEntries { len: 2, max: 1 })
+        ));
+    }
+
+    #[test]
+    fn big_entity_lists_decode() {
+        let remove = cb::RemoveEntities {
+            entity_ids: (0..100_000).collect(),
+        };
+        assert_eq!(
+            cb::RemoveEntities::decode(&remove.encode().unwrap()).unwrap(),
+            remove
+        );
+        let passengers = cb::SetPassengers {
+            entity_id: 1,
+            passengers: (2..3000).collect(),
+        };
+        assert_eq!(
+            cb::SetPassengers::decode(&passengers.encode().unwrap()).unwrap(),
+            passengers
+        );
+        let attributes = cb::UpdateAttributes {
+            entity_id: 1,
+            attributes: vec![cb::EntityAttribute {
+                id: 3,
+                base: 0.1,
+                modifiers: (0..500)
+                    .map(|i| cb::AttributeModifier {
+                        id: format!("plugin:m{i}"),
+                        amount: 0.5,
+                        operation: 0,
+                    })
+                    .collect(),
+            }],
+        };
+        assert_eq!(
+            cb::UpdateAttributes::decode(&attributes.encode().unwrap()).unwrap(),
+            attributes
+        );
+    }
+
+    #[test]
     fn lp_vec3_handles_zero_small_large_and_nan() {
         let mut zero = Vec::new();
         LpVec3([0.0, 0.0, 0.0]).write(&mut zero);
@@ -1729,7 +1807,7 @@ mod tests {
         );
 
         let mut too_many = vec![cb::RemoveEntities::ID as u8];
-        write_var_int(&mut too_many, (MAX_REMOVE_ENTITIES + 1) as i32);
+        write_var_int(&mut too_many, i32::MAX);
         assert!(matches!(
             decode(&too_many),
             Err(Error::TooManyEntries { .. })
@@ -1789,7 +1867,7 @@ mod tests {
         ));
 
         let mut over = vec![0x35, 0x2a];
-        write_var_int(&mut over, (MAX_MINECART_STEPS + 1) as i32);
+        write_var_int(&mut over, i32::MAX);
         assert!(matches!(decode(&over), Err(Error::TooManyEntries { .. })));
 
         assert!(decode(&bytes[..bytes.len() - 1]).is_err());

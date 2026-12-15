@@ -866,6 +866,8 @@ impl Mesher {
                     } else {
                         ([[FULL; 2]; 2], (0, 0))
                     };
+                    let liquid_top_visible =
+                        info.liquid && tops.iter().flatten().any(|&height| height < FULL);
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
                         let n = i.wrapping_add_signed(*offset);
                         let neighbour = padded[n];
@@ -874,7 +876,7 @@ impl Mesher {
                             let nf = flags[usize::from(neighbour.0)];
                             let neighbour_occludes = nf & FLAG_OCCLUDES != 0
                                 || (!settings.fancy && nf & FLAG_LEAVES != 0);
-                            if neighbour_occludes
+                            if (neighbour_occludes && !(face == 0 && liquid_top_visible))
                                 || (info.group != 0 && u32::from(info.group) == nf >> GROUP_SHIFT)
                             {
                                 continue;
@@ -1265,6 +1267,7 @@ mod tests {
     use crate::visibility::layout_position;
 
     const STONE: BlockState = BlockState::new(1, 0);
+    const LAVA: BlockState = BlockState::new(10, 0);
     const GLASS: BlockState = BlockState::new(20, 0);
     const LEAVES: BlockState = BlockState::new(18, 0);
     const WATER: BlockState = BlockState::new(9, 0);
@@ -1499,6 +1502,27 @@ mod tests {
             .map(|v| v.unpack_model().y)
             .collect();
         assert!(heights.len() >= 2);
+    }
+
+    #[test]
+    fn liquid_surface_remains_visible_beneath_a_solid_block() {
+        for liquid in [WATER, LAVA] {
+            let mut w = world();
+            w.set_block(2, 2, 2, liquid);
+            w.set_block(2, 3, 2, STONE);
+
+            let top: Vec<_> = fields(&mesh(&w, 0, 0, 0))
+                .into_iter()
+                .filter(|vertex| {
+                    vertex.face == 0
+                        && (2 * 16..=3 * 16).contains(&vertex.x)
+                        && (2 * 16..=3 * 16).contains(&vertex.z)
+                        && vertex.y < 3 * 16
+                })
+                .collect();
+
+            assert_eq!(top.len(), 4);
+        }
     }
 
     #[test]

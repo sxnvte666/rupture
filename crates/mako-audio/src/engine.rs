@@ -33,7 +33,7 @@ enum Request {
 }
 
 #[derive(Default)]
-struct SharedListener {
+pub(crate) struct SharedListener {
     values: [AtomicU64; 4],
 }
 
@@ -177,12 +177,12 @@ impl Audio {
     }
 }
 
-struct Output {
+pub(crate) struct Output {
     stream: Stream,
-    rate: u32,
+    pub(crate) rate: u32,
 }
 
-fn open_output(
+pub(crate) fn open_output(
     commands: Arc<ArrayQueue<Command>>,
     volumes: Arc<Volumes>,
     listener: Arc<SharedListener>,

@@ -1,0 +1,47 @@
+{
+ "name": "ride_boat_ice",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "settle": 40,
+ "blocks": [
+  {
+   "from": [
+    -8,
+    3,
+    -8
+   ],
+   "to": [
+    8,
+    3,
+    60
+   ],
+   "state": "minecraft:ice"
+  }
+ ],
+ "mount": {
+  "type": "object",
+  "name": "minecraft:oak_boat",
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5
+ },
+ "steps": [
+  {
+   "ticks": 10,
+   "keys": ""
+  },
+  {
+   "ticks": 40,
+   "keys": "W"
+  },
+  {
+   "ticks": 30,
+   "keys": ""
+  }
+ ]
+}

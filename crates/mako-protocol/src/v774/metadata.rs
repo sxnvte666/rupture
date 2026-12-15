@@ -5,8 +5,8 @@ use super::hud::{check_len, read_opt_nbt, read_opt_plus_one, write_opt_nbt, writ
 use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
 use super::play::{BlockPos, GlobalPos};
 use super::slot::{
-    PaintingVariantData, RegistryHolder, ResolvableProfile, Slot, read_opt, read_vec, write_opt,
-    write_vec,
+    PaintingVariantData, RegistryHolder, ResolvableProfile, Slot, read_list, read_opt, write_list,
+    write_opt,
 };
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_f32, read_f64, read_i8, read_i32, read_i64, read_string,
@@ -17,7 +17,6 @@ use crate::error::{Error, Result};
 use crate::packet::Packet;
 
 pub const MAX_METADATA_ENTRIES: usize = 256;
-pub const MAX_PARTICLES: usize = 256;
 
 const METADATA_END: u8 = 0xff;
 
@@ -351,7 +350,7 @@ impl EntityDataValue {
             14 => Ok(Self::BlockState(read_var_int(r)?)),
             15 => Ok(Self::OptionalBlockState(read_opt_plus_one(r)?)),
             16 => Ok(Self::Particle(Box::new(Particle::read(r)?))),
-            17 => Ok(Self::Particles(read_vec(r, MAX_PARTICLES, Particle::read)?)),
+            17 => Ok(Self::Particles(read_list(r, Particle::read)?)),
             18 => Ok(Self::VillagerData {
                 kind: read_var_int(r)?,
                 profession: read_var_int(r)?,
@@ -458,7 +457,7 @@ impl EntityDataValue {
                 Ok(())
             }),
             Self::Particle(p) => p.write(out),
-            Self::Particles(list) => write_vec(out, list, MAX_PARTICLES, Particle::write),
+            Self::Particles(list) => write_list(out, list, Particle::write),
             Self::VillagerData {
                 kind,
                 profession,
@@ -555,6 +554,23 @@ mod tests {
     fn round_trip<P: Packet + PartialEq + std::fmt::Debug>(packet: P) {
         let encoded = packet.encode().unwrap();
         assert_eq!(P::decode(&encoded).unwrap(), packet);
+    }
+
+    #[test]
+    fn particle_list_longer_than_256_decodes() {
+        round_trip(cb::SetEntityData {
+            entity_id: 1,
+            entries: vec![EntityDataEntry {
+                index: 10,
+                value: EntityDataValue::Particles(vec![
+                    Particle {
+                        id: 0,
+                        data: ParticleData::None,
+                    };
+                    1000
+                ]),
+            }],
+        });
     }
 
     #[test]

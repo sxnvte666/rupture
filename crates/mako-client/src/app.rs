@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use glam::{Mat4, Vec3};
+use glam::{DVec3, IVec3, Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
@@ -29,10 +29,10 @@ use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees
 use mako_render::player_model::display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView, PortalView, portal_alpha};
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
-    MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
-    Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
+    Boxes, Camera, Cape, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh, FrameContent,
+    HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard, MapCardIcon, MeshQueue,
+    MobInstance, MobKind, MobLook, OriginFrustum, PlayerInstance, PlayerPose, Renderer, Shadows,
+    SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
@@ -339,7 +339,7 @@ pub struct App {
     waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
-    entity_view: FxHashMap<i32, Vec3>,
+    entity_view: FxHashMap<i32, DVec3>,
     use_draw: FxHashMap<i32, f32>,
     entity_buckets: EntityBuckets,
     custom_labels: CustomLabelCache,
@@ -469,6 +469,45 @@ fn trigger_code(trigger: LookTrigger) -> Option<i32> {
 
 fn settings_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("settings.json"))
+}
+
+/// A server swing of the player's own arm, which vanilla answers with a swing packet.
+fn is_own_swing(id: i32, event: EntityEvent, own: Option<i32>) -> bool {
+    event == EntityEvent::Swing && own == Some(id)
+}
+
+/// The vehicle an Attach Entity packet seats us on. Only -1 means "none": entity ids are var
+/// ints, so a server may hand out ids above 2^31 that arrive as negative i32s (StrafePvP's join
+/// check seats the player in a boat with id 0xca7884ca).
+fn attached_vehicle(id: i32) -> Option<i32> {
+    (id != mako_world::NO_ENTITY).then_some(id)
+}
+
+/// How the player sits on `id`, or `None` while that entity is not (or no longer) in the world.
+fn mount_of(entities: &mako_world::Entities, id: i32) -> Option<Mount> {
+    let entity = entities.get(id)?;
+    let (object, mob) = match entity.kind {
+        mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
+        mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
+        mako_world::EntityKind::Player { .. }
+        | mako_world::EntityKind::XpOrb { .. }
+        | mako_world::EntityKind::Painting { .. } => (None, None),
+    };
+    let horse = mob == Some(MOB_HORSE) && entity.meta_int(HORSE_FLAGS_META) & HORSE_SADDLED != 0;
+    Some(Mount {
+        vehicle: id,
+        offset: mako_physics::mounted_offset(object, mob),
+        horse,
+        boat: object == Some(OBJECT_BOAT),
+    })
+}
+
+/// Where a rider stands after leaving `vehicle`: its centre, on top of its box.
+fn vehicle_top(entities: &mako_world::Entities, vehicle: i32) -> Option<[f64; 3]> {
+    let entity = entities.get(vehicle)?;
+    let (x, y, z) = entity.smoothed_position();
+    let (_, height) = crate::debug_screen::hitbox_size(entity);
+    Some([x, y + f64::from(height), z])
 }
 
 pub(crate) fn options_path() -> Option<std::path::PathBuf> {
@@ -1074,10 +1113,49 @@ fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
 #[derive(Clone, Copy)]
 struct EntityView<'a> {
     camera: &'a Camera,
-    frustum: &'a Frustum,
+    /// Culls with the camera-relative view around `origin`; give it exact
+    /// (f64) world positions.
+    frustum: &'a OriginFrustum,
     forward: Vec3,
     right: Vec3,
     up: Vec3,
+    /// The render origin the entity mesh and the cull frustum are relative
+    /// to. Lighting keeps world positions.
+    origin: IVec3,
+}
+
+impl EntityView<'_> {
+    fn rel(&self, at: DVec3) -> Vec3 {
+        rel(at, self.origin)
+    }
+}
+
+/// Brings the animator up to date with a network batch: new and respawned
+/// entities, then their events. Events of an entity that a spawn later in the
+/// batch replaced are skipped, so a death status before Destroy and Spawn
+/// Player does not kill the respawned player.
+fn animate_batch(
+    animator: &mut crate::animation::Animator,
+    entities: &mako_world::entities::Entities,
+    changes: &crate::net::Changes,
+) {
+    animator.track(entities);
+    for (index, &(id, event)) in changes.entity_events.iter().enumerate() {
+        if !changes.event_replaced(index, id) {
+            animator.event(id, event);
+        }
+    }
+}
+
+/// Whether a player whose feet are at `feet` (world, f64) may be in view.
+fn player_in_view(frustum: &OriginFrustum, feet: DVec3) -> bool {
+    frustum.intersects_around(feet, -PLAYER_CULL_BELOW, PLAYER_CULL_ABOVE)
+}
+
+/// `at` relative to the render origin, subtracted in f64 so drawn geometry
+/// keeps the same precision at 900,000 blocks as at 0,0.
+fn rel(at: DVec3, origin: IVec3) -> Vec3 {
+    (at - origin.as_dvec3()).as_vec3()
 }
 
 #[derive(Default)]
@@ -2623,11 +2701,16 @@ impl App {
         if let Some(reason) = changes.disconnected {
             return Err(anyhow::anyhow!(reason));
         }
-        self.animator.track(&self.world.entities);
+        animate_batch(&mut self.animator, &self.world.entities, &changes);
         self.projectiles.sync(&self.world.entities);
         let own = net.own_entity_id();
         for &(id, event) in &changes.entity_events {
-            self.animator.event(id, event);
+            if is_own_swing(id, event, own) {
+                // A server swing of our own arm is a real swing: it plays and goes back to the
+                // server like a click would (StrafePvP's join check waits for it).
+                self.self_model.swing();
+                net.send_swing()?;
+            }
             if event == EntityEvent::Hurt {
                 if own == Some(id) {
                     self.view_hurt.hurt();
@@ -2743,7 +2826,24 @@ impl App {
             self.max_health = max_health;
         }
         if let Some(vehicle) = changes.vehicle {
-            self.vehicle = (vehicle >= 0).then_some(vehicle);
+            let next =
+                attached_vehicle(vehicle).filter(|id| self.world.entities.get(*id).is_some());
+            if next.is_none()
+                && let Some(top) = self
+                    .vehicle
+                    .and_then(|old| vehicle_top(&self.world.entities, old))
+            {
+                // Getting off puts the rider on top of the vehicle, not at its seat; servers
+                // check the fall that follows (AstralMC's join check rides you on an item).
+                self.sim.player.set_position(top[0], top[1], top[2]);
+            }
+            self.vehicle = next;
+        }
+        if self
+            .vehicle
+            .is_some_and(|id| self.world.entities.get(id).is_none())
+        {
+            self.vehicle = None;
         }
         if let Some(bed) = changes.bed {
             self.sleeping = bed;
@@ -3347,24 +3447,9 @@ impl App {
         let projectiles = &self.projectiles;
         let held = self.attack_held && !camera_captured;
         let vehicle = self.vehicle;
-        self.sim.ride = self.vehicle.and_then(|id| {
-            let entity = self.world.entities.get(id)?;
-            let (object, mob) = match entity.kind {
-                mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
-                mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
-                mako_world::EntityKind::Player { .. }
-                | mako_world::EntityKind::XpOrb { .. }
-                | mako_world::EntityKind::Painting { .. } => (None, None),
-            };
-            let horse =
-                mob == Some(MOB_HORSE) && entity.meta_int(HORSE_FLAGS_META) & HORSE_SADDLED != 0;
-            Some(Mount {
-                vehicle: id,
-                offset: mako_physics::mounted_offset(object, mob),
-                horse,
-                boat: object == Some(OBJECT_BOAT),
-            })
-        });
+        self.sim.ride = self
+            .vehicle
+            .and_then(|id| mount_of(&self.world.entities, id));
         self.world
             .entities
             .set_driven(self.sim.ride.filter(|m| m.boat).map(|m| m.vehicle));
@@ -3536,10 +3621,6 @@ impl App {
                             }
                         }
                     }
-                    if spectator {
-                        world.entities.tick_smoothing();
-                        return Ok(());
-                    }
                     let picked = pick(
                         world,
                         player.eye_position(),
@@ -3571,6 +3652,7 @@ impl App {
                         yaw: player.yaw,
                         pitch: player.pitch,
                         adventure: self.gamemode == 2,
+                        spectator,
                         local,
                         own_id: net.as_ref().and_then(|net| net.own_entity_id()),
                         own_uuid: net.as_ref().and_then(|net| net.uuid()),
@@ -3659,6 +3741,9 @@ impl App {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
                                 }
+                                if spectator {
+                                    continue;
+                                }
                                 if other {
                                     combo.attack(id, Instant::now());
                                 }
@@ -3679,7 +3764,7 @@ impl App {
                                         survival.wear_held(world, mobs::attack_wear(held.as_ref()));
                                     }
                                 }
-                                player.attack(other);
+                                player.attack(other, world.inventory.held());
                                 if let Some(survival) = survival {
                                     survival.attacked();
                                 }
@@ -3705,7 +3790,10 @@ impl App {
                                 if let Some(net) = net {
                                     net.send_interact(id, None)?;
                                 }
-                                if local && let Some(survival) = survival {
+                                if local
+                                    && !spectator
+                                    && let Some(survival) = survival
+                                {
                                     mobs::use_on_mob(mobs, survival, world, id, adventure_mode);
                                 }
                             }
@@ -3718,7 +3806,7 @@ impl App {
                                 if let Some(stack) = &stack {
                                     cooldowns.use_item(stack.item, Instant::now());
                                 }
-                                if local {
+                                if local && !spectator {
                                     *local_use =
                                         Some((block, face, player.sneaking && stack.is_some()));
                                 }
@@ -5543,11 +5631,16 @@ impl App {
         }
     }
 
-    fn view_frustum(&self, camera: &Camera) -> Frustum {
-        Frustum::from_view_proj(&self.view_proj(camera))
+    /// The entity cull frustum, built from the camera-relative view so it
+    /// keeps its precision far from 0,0 (the absolute f32 view lost whole
+    /// blocks at 900,000 and made players flicker out of view).
+    fn view_frustum(&self, camera: &Camera) -> OriginFrustum {
+        let (aspect, eye) = self.view_shape();
+        camera.origin_frustum(aspect, eye)
     }
 
-    fn view_proj(&self, camera: &Camera) -> Mat4 {
+    /// Aspect ratio and the eye transform (roll, bobbing, warp) of the view.
+    fn view_shape(&self) -> (f32, Mat4) {
         let aspect = self.gfx.as_ref().map_or(16.0 / 9.0, |gfx| {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
@@ -5555,7 +5648,7 @@ impl App {
         let eye = view_roll(self.view_roll_sample())
             * camera_bob(self.game_options.view_bobbing, self.view_bob_sample())
             * self.view_warp_sample();
-        camera.view_proj_with(aspect, eye)
+        (aspect, eye)
     }
 
     fn move_folder_waypoints(&mut self, folder: &str, id: &str) {
@@ -5577,8 +5670,11 @@ impl App {
         }
     }
 
+    /// The waypoint marker view: camera-relative, so marker positions go in
+    /// relative to `render_camera.render_origin()`.
     fn marker_view(&self, render_camera: &Camera) -> Mat4 {
-        self.view_proj(render_camera)
+        let (aspect, eye) = self.view_shape();
+        render_camera.relative_view_proj_with(aspect, eye)
     }
 
     fn waypoint_scope(&self) -> Option<(String, &'static str)> {
@@ -5813,10 +5909,10 @@ impl App {
             };
             let (x, y, z) = entity.pos.to_blocks();
             let half = size.width / 2.0;
-            let base = Vec3::new(x as f32, y as f32, z as f32);
-            frustum.intersects_aabb(
-                base - Vec3::new(half, 0.0, half),
-                base + Vec3::new(half, size.height, half),
+            frustum.intersects_around(
+                DVec3::new(x, y, z),
+                Vec3::new(-half, 0.0, -half),
+                Vec3::new(half, size.height, half),
             )
         }
     }
@@ -6059,7 +6155,13 @@ impl App {
         }
     }
 
-    fn collect_entity_buckets(&mut self, boxes: &mut Boxes, dt: f32, frustum: &Frustum, eye: Vec3) {
+    fn collect_entity_buckets(
+        &mut self,
+        boxes: &mut Boxes,
+        dt: f32,
+        frustum: &OriginFrustum,
+        eye: Vec3,
+    ) {
         boxes.clear();
         self.entity_buckets.clear();
         self.custom_labels.prune(&self.world);
@@ -6101,9 +6203,10 @@ impl App {
                     {
                         let (x, y, z) = entity.smoothed_position();
                         let at = Vec3::new(x as f32, y as f32, z as f32);
-                        if frustum.intersects_aabb(
-                            at - Vec3::splat(OBJECT_CULL),
-                            at + Vec3::splat(OBJECT_CULL),
+                        if frustum.intersects_around(
+                            DVec3::new(x, y, z),
+                            Vec3::splat(-OBJECT_CULL),
+                            Vec3::splat(OBJECT_CULL),
                         ) {
                             self.entity_buckets.frame_maps.push((
                                 at.distance_squared(eye),
@@ -6125,13 +6228,14 @@ impl App {
                 continue;
             }
             let (x, y, z) = entity.pos.to_blocks();
-            let target = Vec3::new(x as f32, y as f32, z as f32);
+            let target = DVec3::new(x, y, z);
             let view = self.entity_view.entry(*id).or_insert(target);
-            if view.distance(target) > ENTITY_SNAP_DISTANCE {
+            if view.distance(target) > f64::from(ENTITY_SNAP_DISTANCE) {
                 *view = target;
             } else {
-                *view += (target - *view) * k;
+                *view += (target - *view) * f64::from(k);
             }
+            let view = rel(*view, boxes.origin());
             let (width, height, color) = match entity.kind {
                 EntityKind::Player { .. } | EntityKind::Mob { .. } => {
                     (0.6, 1.8, rgba(0xe5484d, 1.0))
@@ -6142,8 +6246,8 @@ impl App {
             };
             let half = width / 2.0;
             boxes.push(
-                *view - Vec3::new(half, 0.0, half),
-                *view + Vec3::new(half, height, half),
+                view - Vec3::new(half, 0.0, half),
+                view + Vec3::new(half, height, half),
                 color,
             );
         }
@@ -6282,15 +6386,17 @@ impl App {
                 }
             );
             if !always_drawn
-                && !view.frustum.intersects_aabb(
-                    sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
-                    sample.position + margin + above,
+                && !view.frustum.intersects_around(
+                    sample.exact,
+                    -margin - Vec3::Y * MOB_CULL_BELOW,
+                    margin + above,
                 )
             {
                 continue;
             }
             let light = lighting.at(&self.world, sample.position + Vec3::Y * (height * 0.66));
-            let mut instance = MobInstance::new(kind, look, sample.position);
+            let at = view.rel(sample.exact);
+            let mut instance = MobInstance::new(kind, look, at);
             instance.body_yaw = sample.body_yaw;
             instance.head_yaw = sample.head_yaw;
             instance.head_pitch = sample.pitch;
@@ -6317,7 +6423,7 @@ impl App {
                 mesh,
                 id,
                 entity,
-                sample.position + Vec3::Y * height,
+                at + Vec3::Y * height,
                 view,
                 health,
                 custom_labels,
@@ -6327,10 +6433,10 @@ impl App {
                 && let Some(&ticks) = self.use_draw.get(&id)
                 && let Some((target, target_height)) = self.beam_target(entity, t)
             {
-                let eye = sample.position + Vec3::Y * (height * 0.5);
+                let eye = at + Vec3::Y * (height * 0.5);
                 mesh.guardian_beam(
                     eye,
-                    target + Vec3::Y * target_height,
+                    view.rel(target) + Vec3::Y * target_height,
                     ticks / GUARDIAN_BEAM_TICKS,
                     sample.age,
                 );
@@ -6369,7 +6475,7 @@ impl App {
         if name.is_none() && health.is_none() {
             return;
         }
-        let viewer = self.label_viewer(view.camera);
+        let viewer = view.rel(self.label_viewer(view.camera));
         if top.distance_squared(viewer) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
             return;
         }
@@ -6398,12 +6504,12 @@ impl App {
         }
     }
 
-    fn label_viewer(&self, camera: &Camera) -> Vec3 {
+    fn label_viewer(&self, camera: &Camera) -> DVec3 {
         if self.sim.is_active() {
             let p = &self.sim.player;
-            Vec3::new(p.x as f32, p.y as f32, p.z as f32)
+            DVec3::new(p.x, p.y, p.z)
         } else {
-            camera.position
+            camera.eye()
         }
     }
 
@@ -6427,7 +6533,8 @@ impl App {
         let Some(name) = self.world.entities.custom_name(id) else {
             return;
         };
-        if pos.distance_squared(self.label_viewer(view.camera)) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
+        let viewer = view.rel(self.label_viewer(view.camera));
+        if pos.distance_squared(viewer) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
             return;
         }
         let line = pos + Vec3::Y * (height + mako_render::player_model::NAME_TAG_LIFT);
@@ -6442,10 +6549,10 @@ impl App {
         );
     }
 
-    fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(Vec3, f32)> {
+    fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(DVec3, f32)> {
         let id = guardian.meta_int(GUARDIAN_TARGET_INDEX);
         let target = self.world.entities.get(id)?;
-        let at = self.animator.get(id)?.sample(t).position;
+        let at = self.animator.get(id)?.sample(t).exact;
         let height = match target.kind {
             EntityKind::Mob { kind } => mob_size(kind).map_or(1.0, |size| size.height),
             _ => PLAYER_HEIGHT,
@@ -6475,7 +6582,7 @@ impl App {
         let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
         let item_physics = self.mods.active(mako_mods::ITEM_PHYSICS);
         let items_2d = self.mods.active(mako_mods::ITEMS_2D);
-        let viewer = self.label_viewer(camera);
+        let viewer = view.rel(self.label_viewer(camera));
         let mut tnt_text = String::new();
         for &id in ids {
             let Some(entity) = self.world.entities.get(id) else {
@@ -6489,7 +6596,11 @@ impl App {
             }
             let sample = motion.sample(t);
             let (bx, by, bz) = entity.pos.to_blocks();
-            let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
+            let block_exact = DVec3::new(bx, by, bz).floor();
+            // World positions (`block`, `pos`) for culling and light; the
+            // mesh gets them relative to the render origin (`block_at`, `at`).
+            let block = block_exact.as_vec3();
+            let block_at = view.rel(block_exact);
             let riding = entity
                 .vehicle
                 .is_some_and(|vehicle| self.world.entities.get(vehicle).is_some());
@@ -6498,10 +6609,9 @@ impl App {
             } else {
                 self.projectiles.sample(id)
             };
-            let pos = simulated.map_or(sample.position, |s| {
-                let [x, y, z] = s.position;
-                Vec3::new(x as f32, y as f32, z as f32)
-            });
+            let exact = simulated.map_or(sample.exact, |s| DVec3::from_array(s.position));
+            let pos = exact.as_vec3();
+            let at = view.rel(exact);
             if cap.is_some_and(|cap| pos.distance_squared(camera.position) >= cap) {
                 continue;
             }
@@ -6519,7 +6629,7 @@ impl App {
                 _ => Some(OBJECT_CULL),
             };
             if let Some(reach) = reach
-                && !frustum.intersects_aabb(pos - Vec3::splat(reach), pos + Vec3::splat(reach))
+                && !frustum.intersects_around(exact, Vec3::splat(-reach), Vec3::splat(reach))
             {
                 continue;
             }
@@ -6532,10 +6642,15 @@ impl App {
             let hurt = sample.hurt;
             match entity.kind {
                 EntityKind::XpOrb { count } => {
-                    mesh.xp_orb(pos, count, age, right, up, lamp_at(pos + Vec3::Y * 0.2));
+                    mesh.xp_orb(at, count, age, right, up, lamp_at(pos + Vec3::Y * 0.2));
                 }
                 EntityKind::Painting { motive, direction } => {
-                    mesh.painting(block, motive, direction, lamp_at(block + Vec3::splat(0.5)));
+                    mesh.painting(
+                        block_at,
+                        motive,
+                        direction,
+                        lamp_at(block + Vec3::splat(0.5)),
+                    );
                 }
                 EntityKind::Object { kind, data } => match kind {
                     OBJECT_ITEM => {
@@ -6545,13 +6660,14 @@ impl App {
                         let lamp = lamp_at(pos + Vec3::Y * 0.3);
                         if item_physics {
                             let floor = resting_floor(pos, |x, y, z| self.world.block(x, y, z));
+                            let floor = at + Vec3::Y * (floor.y - pos.y);
                             mesh.item_entity_resting(floor, hover, entity.count, held, lamp);
                         } else if items_2d && !held.model.block {
                             let basis = (right, up, -forward);
-                            mesh.item_entity_facing(pos, bob, held, basis, lamp);
+                            mesh.item_entity_facing(at, bob, held, basis, lamp);
                         } else {
                             let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
-                            mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                            mesh.item_entity(at, spin, bob, entity.count, held, lamp);
                         }
                     }
                     OBJECT_FALLING_BLOCK => {
@@ -6560,7 +6676,7 @@ impl App {
                         let Some(held) = self.item_icons.held(&worn) else {
                             continue;
                         };
-                        mesh.block_cube(pos, &held, 0.98, lamp_at(pos + Vec3::Y * 0.5), 0.0);
+                        mesh.block_cube(at, &held, 0.98, lamp_at(pos + Vec3::Y * 0.5), 0.0);
                     }
                     OBJECT_TNT => {
                         let Some(held) = self.item_icons.held(&Worn::plain(BLOCK_TNT)) else {
@@ -6569,8 +6685,8 @@ impl App {
                         let fuse = TNT_FUSE - age;
                         let lamp = lamp_at(pos + Vec3::Y * 0.5);
                         let size = 0.98 * tnt_swell(fuse);
-                        mesh.block_cube(pos, &held, size, lamp, tnt_flash(fuse));
-                        let top = pos + Vec3::Y * (0.98 + mako_render::player_model::NAME_TAG_LIFT);
+                        mesh.block_cube(at, &held, size, lamp, tnt_flash(fuse));
+                        let top = at + Vec3::Y * (0.98 + mako_render::player_model::NAME_TAG_LIFT);
                         if tnt_countdown
                             && top.distance_squared(viewer) < NAME_TAG_RANGE * NAME_TAG_RANGE
                         {
@@ -6593,13 +6709,13 @@ impl App {
                     }
                     OBJECT_BOAT => {
                         let wobble = hit_wobble(entity, sample.hit, t);
-                        mesh.boat(pos, yaw, wobble, lamp_at(pos + Vec3::Y * 0.3), hurt);
+                        mesh.boat(at, yaw, wobble, lamp_at(pos + Vec3::Y * 0.3), hurt);
                     }
                     OBJECT_ARROW => {
                         let (yaw, pitch) = simulated
                             .map_or((yaw, entity.pitch_degrees()), |s| (s.yaw, shaken_pitch(&s)));
                         let direction = arrow_direction(yaw, pitch);
-                        mesh.arrow(pos + Vec3::Y * 0.1, direction, lamp_at(pos));
+                        mesh.arrow(at + Vec3::Y * 0.1, direction, lamp_at(pos));
                     }
                     OBJECT_SNOWBALL
                     | OBJECT_EGG
@@ -6627,27 +6743,27 @@ impl App {
                             continue;
                         };
                         let basis = (right, up, -forward);
-                        let center = pos + Vec3::Y * 0.1;
-                        mesh.sprite(center, &sprite, size, basis, lamp_at(center));
+                        let center = Vec3::Y * 0.1;
+                        mesh.sprite(at + center, &sprite, size, basis, lamp_at(pos + center));
                     }
                     OBJECT_WITHER_SKULL => {
                         let blue = entity.meta_int(META_WITHER_SKULL_BLUE) != 0;
-                        let center = pos + Vec3::Y * 0.15;
+                        let center = Vec3::Y * 0.15;
                         mesh.wither_skull(
-                            center,
+                            at + center,
                             yaw,
                             entity.pitch_degrees(),
                             blue,
-                            lamp_at(center),
+                            lamp_at(pos + center),
                         );
                     }
                     OBJECT_LEASH_KNOT => {
-                        mesh.leash_knot(block + Vec3::new(0.5, 0.25, 0.5), lamp_at(block));
+                        mesh.leash_knot(block_at + Vec3::new(0.5, 0.25, 0.5), lamp_at(block));
                     }
                     OBJECT_BOBBER => {
-                        mesh.bobber(pos + Vec3::Y * 0.1, right, up, lamp_at(pos));
+                        mesh.bobber(at + Vec3::Y * 0.1, right, up, lamp_at(pos));
                         if let Some(hand) = self.owner_hand(data) {
-                            mesh.fishing_line(hand, pos + Vec3::Y * 0.1, -forward);
+                            mesh.fishing_line(view.rel(hand), at + Vec3::Y * 0.1, -forward);
                         }
                     }
                     OBJECT_MINECART => {
@@ -6666,7 +6782,7 @@ impl App {
                             pitch: entity.pitch_degrees(),
                             wobble: hit_wobble(entity, sample.hit, t),
                         };
-                        mesh.minecart(pos, tilt, content.as_ref(), lamp, hurt);
+                        mesh.minecart(at, tilt, content.as_ref(), lamp, hurt);
                     }
                     OBJECT_ITEM_FRAME => {
                         let rotation = (entity.meta_int(9) & 7) as u8;
@@ -6688,12 +6804,12 @@ impl App {
                             held.as_ref()
                                 .map_or(FrameContent::Empty, FrameContent::Item)
                         };
-                        mesh.item_frame(block, (data & 3) as u8, content, rotation, lamp);
+                        mesh.item_frame(block_at, (data & 3) as u8, content, rotation, lamp);
                     }
                     OBJECT_ARMOR_STAND => {
                         let flags = entity.meta_int(10);
                         let stand = StandInstance {
-                            position: pos,
+                            position: at,
                             yaw,
                             pose: entity.pose,
                             small: flags & 1 != 0,
@@ -6715,7 +6831,7 @@ impl App {
                 },
                 _ => {}
             }
-            self.push_object_label(mesh, id, entity, pos, view, custom_labels, label_scratch);
+            self.push_object_label(mesh, id, entity, at, view, custom_labels, label_scratch);
         }
         if self.flights.is_empty() || !self.sim.is_active() {
             return;
@@ -6726,26 +6842,22 @@ impl App {
             if own_id == Some(id) {
                 return Some([player.x, player.y, player.z]);
             }
-            let sample = self.animator.get(id)?.sample(t);
-            Some([
-                f64::from(sample.position.x),
-                f64::from(sample.position.y),
-                f64::from(sample.position.z),
-            ])
+            Some(self.animator.get(id)?.sample(t).exact.to_array())
         };
         for frame in self
             .flights
             .frames([player.x, player.y, player.z], at_collector)
         {
-            let pos = Vec3::new(frame.at[0] as f32, frame.at[1] as f32, frame.at[2] as f32);
+            let exact = DVec3::from_array(frame.at);
+            let (pos, at) = (exact.as_vec3(), view.rel(exact));
             if let Some(value) = frame.orb {
                 let lamp = lighting.at(&self.world, pos + Vec3::Y * 0.2);
-                mesh.xp_orb(pos, value, frame.age, right, up, lamp);
+                mesh.xp_orb(at, value, frame.age, right, up, lamp);
             } else if let Some((worn, count)) = frame.item
                 && let Some(held) = self.item_icons.held(&worn)
             {
                 let lamp = lighting.at(&self.world, pos + Vec3::Y * 0.3);
-                mesh.item_entity(pos, frame.age / 20.0, 0.0, count, &held, lamp);
+                mesh.item_entity(at, frame.age / 20.0, 0.0, count, &held, lamp);
             }
         }
     }
@@ -6766,13 +6878,12 @@ impl App {
             && angler.is_some_and(|angler| bobber_owners.contains(&angler))
     }
 
-    fn owner_hand(&self, owner: i32) -> Option<Vec3> {
+    /// Where the owner's rod line starts, in world space (f64).
+    fn owner_hand(&self, owner: i32) -> Option<DVec3> {
         if self.world.entities.get(owner).is_some() {
             let sample = self.animator.get(owner)?.sample(self.animator.partial());
-            return Some(rod_hand(
-                sample.position + Vec3::Y * ROD_HAND_HEIGHT,
-                sample.body_yaw,
-            ));
+            let reach = rod_hand(Vec3::Y * ROD_HAND_HEIGHT, sample.body_yaw);
+            return Some(sample.exact + reach.as_dvec3());
         }
         let own = self.own_id()?;
         if own != owner || !self.sim.is_active() {
@@ -6785,32 +6896,33 @@ impl App {
         } else {
             self.sim.player.yaw
         };
-        Some(rod_hand(self.sim.eye_position() - Vec3::Y * 0.3, yaw))
+        Some(self.sim.precise_eye() + rod_hand(-Vec3::Y * 0.3, yaw).as_dvec3())
     }
 
-    fn leash_anchor(&self, id: i32, partial: f32) -> Option<Vec3> {
+    /// Where a leash ends on `id`, in world space (f64).
+    fn leash_anchor(&self, id: i32, partial: f32) -> Option<DVec3> {
         let Some(entity) = self.world.entities.get(id) else {
             let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
             return (own == id && self.sim.is_active())
-                .then(|| self.sim.eye_position() - Vec3::Y * 0.5);
+                .then(|| self.sim.precise_eye() - DVec3::Y * 0.5);
         };
         let (x, y, z) = entity.pos.to_blocks();
-        let at = Vec3::new(x as f32, y as f32, z as f32);
+        let at = DVec3::new(x, y, z);
         Some(match entity.kind {
             EntityKind::Object {
                 kind: OBJECT_LEASH_KNOT,
                 ..
-            } => at.floor() + Vec3::new(0.5, 0.5, 0.5),
+            } => at.floor() + DVec3::splat(0.5),
             EntityKind::Mob { kind } => {
                 let motion = self.animator.get(id)?;
                 let height = mob_size(kind).map_or(1.0, |s| s.height);
-                motion.sample(partial).position + Vec3::Y * height * 0.5
+                motion.sample(partial).exact + DVec3::Y * f64::from(height * 0.5)
             }
             _ => {
                 self.animator
                     .get(id)
-                    .map_or(at, |m| m.sample(partial).position)
-                    + Vec3::Y
+                    .map_or(at, |m| m.sample(partial).exact)
+                    + DVec3::Y
             }
         })
     }
@@ -6860,8 +6972,14 @@ impl App {
             else {
                 continue;
             };
-            let mid = (from + to) * 0.5;
-            mesh.leash(from, to, toward, lighting.at(&self.world, mid));
+            let mid = ((from + to) * 0.5).as_vec3();
+            let origin = mesh.origin();
+            mesh.leash(
+                rel(from, origin),
+                rel(to, origin),
+                toward,
+                lighting.at(&self.world, mid),
+            );
         }
     }
 
@@ -6893,7 +7011,7 @@ impl App {
             };
             let sample = motion.sample(t);
             mesh.fire(
-                sample.position,
+                view.rel(sample.exact),
                 width,
                 height,
                 view.right,
@@ -6902,8 +7020,8 @@ impl App {
             );
         }
         if self.is_burning() && self.view_perspective().is_third() && self.sim.is_active() {
-            let feet = self.sim.eye_position() - Vec3::Y * self.sim.player.eye_height();
-            mesh.fire(feet, 0.6, 1.8, view.right, -view.forward, tick);
+            let feet = self.own_feet();
+            mesh.fire(view.rel(feet), 0.6, 1.8, view.right, -view.forward, tick);
         }
     }
 
@@ -6959,10 +7077,7 @@ impl App {
             }) {
                 continue;
             }
-            if !frustum.intersects_aabb(
-                sample.position - PLAYER_CULL_BELOW,
-                sample.position + PLAYER_CULL_ABOVE,
-            ) {
+            if !player_in_view(frustum, sample.exact) {
                 continue;
             }
             let sneaking = entity.is_sneaking();
@@ -6985,13 +7100,7 @@ impl App {
                     .filter(|_| info.is_some() && entity.skin_parts & SKIN_PART_CAPE != 0)
                     .map(|slot| Cape {
                         slot,
-                        swing: CapeSwing::new(
-                            sample.chase,
-                            sample.body_yaw,
-                            sample.walked,
-                            sample.bob,
-                            sneaking,
-                        ),
+                        shape: sample.cape,
                     });
                 let held_item = entity.equipment[SLOT_HELD].as_ref();
                 let held = held_item.and_then(|worn| match self.use_draw.get(&id) {
@@ -7008,7 +7117,7 @@ impl App {
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
                 let instance = PlayerInstance {
-                    position: sample.position,
+                    position: view.rel(sample.exact),
                     body_yaw: sample.body_yaw,
                     pose: PlayerPose {
                         head_yaw: sample.head_yaw,
@@ -7061,7 +7170,7 @@ impl App {
             if distance >= range * range {
                 continue;
             }
-            let anchor = name_tag_anchor(sample.position, sneaking);
+            let anchor = name_tag_anchor(view.rel(sample.exact), sneaking);
             let below = tag
                 .below
                 .as_ref()
@@ -7115,6 +7224,7 @@ impl App {
             );
         }
         self.push_own_name_tag(mesh, (right, up));
+        let origin = view.origin;
         if (self.view_perspective().is_third()
             || self.camera_entity.is_some()
             || self.sleeping.is_some())
@@ -7130,7 +7240,7 @@ impl App {
                 }
             });
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
-            let instance = self.own_instance(&sample, &equipment);
+            let instance = self.own_instance(&sample, &equipment, origin);
             let crown = gear::head_item(&self.item_icons, &equipment);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
@@ -7145,6 +7255,11 @@ impl App {
         }
     }
 
+    /// The own player's interpolated feet in world space (f64).
+    fn own_feet(&self) -> DVec3 {
+        let (x, y, z) = self.sim.player.interpolated_position(self.sim.alpha());
+        DVec3::new(x, y, z)
+    }
     fn shows_own_name_tag(&self) -> bool {
         self.game_options.own_name_tag && self.mods.cosmetics_allowed()
     }
@@ -7174,9 +7289,8 @@ impl App {
         if !name_tag_visible(&self.world.scoreboard, local, local, false) {
             return;
         }
-        let player = &self.sim.player;
-        let sneaking = player.sneaking;
-        let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
+        let sneaking = self.sim.player.sneaking;
+        let feet = rel(self.own_feet(), mesh.origin());
         draw_styled_tag(
             mesh,
             &self.font,
@@ -7250,30 +7364,30 @@ impl App {
             if hidden {
                 continue;
             }
-            let position = self
+            let exact = self
                 .animator
                 .get(id)
-                .map(|motion| motion.sample(t).position)
+                .map(|motion| motion.sample(t).exact)
                 .unwrap_or_else(|| {
                     let (x, y, z) = entity.pos.to_blocks();
-                    Vec3::new(x as f32, y as f32, z as f32)
+                    DVec3::new(x, y, z)
                 });
+            let position = exact.as_vec3();
             if entity
                 .render_range()
                 .is_some_and(|range| position.distance_squared(viewer) >= range * range)
             {
                 continue;
             }
-            if let Some(ground_y) = shadow_ground(&self.world, position) {
-                shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
-            }
+            push_shadow(shadows, &self.world, exact);
         }
         if self.view_perspective().is_third() && self.sim.is_active() {
             let player = &self.sim.player;
-            let position = Vec3::new(player.x as f32, player.y as f32, player.z as f32);
-            if let Some(ground_y) = shadow_ground(&self.world, position) {
-                shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
-            }
+            push_shadow(
+                shadows,
+                &self.world,
+                DVec3::new(player.x, player.y, player.z),
+            );
         }
     }
 
@@ -7309,15 +7423,17 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
+    /// The own player model, placed relative to `origin`.
     fn own_instance(
         &self,
         sample: &Sample,
         equipment: &[Option<Worn>; EQUIPMENT_SLOTS],
+        origin: IVec3,
     ) -> PlayerInstance {
         let player = &self.sim.player;
         let look = self.own_skin_look();
         PlayerInstance {
-            position: self.sim.eye_position() - Vec3::Y * player.eye_height(),
+            position: rel(self.own_feet(), origin),
             body_yaw: sample.body_yaw,
             pose: PlayerPose {
                 head_yaw: sample.head_yaw,
@@ -7339,13 +7455,7 @@ impl App {
                 .filter(|_| self.game_options.skin_parts_byte() & SKIN_PART_CAPE != 0)
                 .map(|slot| Cape {
                     slot,
-                    swing: CapeSwing::new(
-                        sample.chase,
-                        sample.body_yaw,
-                        sample.walked,
-                        sample.bob,
-                        player.sneaking,
-                    ),
+                    shape: sample.cape,
                 }),
             layers: self.game_options.skin_parts_byte(),
             local: true,
@@ -7363,6 +7473,7 @@ impl App {
             .set_look(self.sim.player.yaw, self.sim.player.pitch);
         if self.view_perspective().is_third()
             || self.mods.freelook.is_active()
+            || (self.mods.zoom.is_held() && self.mods.config.flag(mako_mods::ZOOM, "hide_hand"))
             || self.hud.hidden
             || self.free_fly
             || self.camera_entity.is_some()
@@ -7441,8 +7552,10 @@ impl App {
         let eye = [f64::from(camera.position.x), f64::from(camera.position.z)];
         let scroll = border_view::scroll(now, self.session_started_at);
         let walls = border_view::walls(&self.world.border, eye, reach, now, scroll);
+        let shift = mesh.origin().as_vec3();
         for wall in walls.into_iter().flatten() {
-            mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+            let corners = wall.corners.map(|c| Vec3::from(c) - shift);
+            mesh.border_wall(corners, wall.tile, wall.color);
         }
     }
 
@@ -7529,7 +7642,7 @@ impl App {
                 .and_then(|worn| self.item_icons.held(worn));
             let crown = gear::head_item(&self.item_icons, &equipment);
             mesh.inventory_player_items(
-                &self.own_instance(&sample, &equipment),
+                &self.own_instance(&sample, &equipment, IVec3::ZERO),
                 preview.anchor,
                 preview.mouse,
                 preview.scale,
@@ -7639,10 +7752,14 @@ impl App {
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
+        let origin = boxes.origin();
+        // Whole blocks, so this f32 subtraction is exact.
+        let shift = origin.as_vec3();
         if let Some(borders) = &self.mods.chunk_borders {
             let player = &self.sim.player;
             borders.lines([player.x, player.y, player.z], |a, b, color| {
-                boxes.line(a, b, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
+                let color = rgba(color >> 8, (color & 0xff) as f32 / 255.0);
+                boxes.line(a - shift, b - shift, color);
             });
         }
         if self.chunk_borders {
@@ -7653,7 +7770,7 @@ impl App {
             );
             for (pos, _) in self.world.columns() {
                 if (pos.x - cx).abs().max((pos.z - cz).abs()) <= CHUNK_BORDER_RADIUS {
-                    let min = Vec3::new((pos.x * 16) as f32, 0.0, (pos.z * 16) as f32);
+                    let min = (IVec3::new(pos.x * 16, 0, pos.z * 16) - origin).as_vec3();
                     boxes.wire(min, min + Vec3::new(16.0, 256.0, 16.0), rgba(0x55ff55, 1.0));
                 }
             }
@@ -7661,7 +7778,7 @@ impl App {
         if self.hitboxes {
             let colors = self.mods.hitbox.unwrap_or_default();
             for (_, entity) in self.world.entities.iter() {
-                let (min, max) = debug_screen::hitbox_bounds(entity);
+                let (min, max) = debug_screen::hitbox_bounds(entity, origin);
                 let color = colors.color(&entity.kind);
                 boxes.wire(min, max, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
             }
@@ -8408,14 +8525,19 @@ impl App {
                 .sync(&self.world, &self.font, &self.lang, dt, gui_width, visible);
         }
         self.glint_clock = (self.glint_clock + dt * self.mods.visual.glint.speed) % 3600.0;
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_glint_time(self.glint_clock);
+        }
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
-        figures.set_glint_time(self.glint_clock);
-        figures.set_eye(self.camera.position);
+        let origin = render_camera.render_origin();
+        figures.set_origin(origin);
+        boxes.set_origin(origin);
+        shadows.set_origin(origin);
+        figures.set_eye(rel(self.camera.eye(), origin));
         figures.set_glint_tint(self.mods.visual.glint.tint);
         let old = self.mods.visual.old;
         figures.set_old_look(old.third_person_item, old.armour_tint);
-        hand.set_glint_time(self.glint_clock);
         hand.set_glint_tint(self.mods.visual.glint.tint);
         self.item_icons
             .set_shiny_potions(self.mods.visual.glint.shiny_potions);
@@ -8429,6 +8551,7 @@ impl App {
             forward,
             right,
             up,
+            origin,
         };
         self.collect_entity_buckets(&mut boxes, dt, view.frustum, render_camera.position);
         self.push_debug_boxes(&mut boxes);
@@ -8496,7 +8619,7 @@ impl App {
             .and_then(|style| self.waypoint_scope().map(|scope| (style, scope)));
         let waypoint_view = marker_style
             .as_ref()
-            .map(|_| self.marker_view(&render_camera));
+            .map(|_| (self.marker_view(&render_camera), origin));
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
         let hud_doll = self.hud_doll();
         let physics_active = self.physics_active();
@@ -8523,6 +8646,7 @@ impl App {
                 },
             ));
         self.particles.set_option(self.game_options.particles as u8);
+        gfx.renderer.particle_batch_mut().origin = origin;
         self.particles
             .system
             .fill(gfx.renderer.particle_batch_mut(), self.sim.alpha());
@@ -8531,7 +8655,7 @@ impl App {
             &self.world,
             &mut gfx.renderer,
             self.animator.partial(),
-            self.camera.position.to_array(),
+            (self.camera.position.to_array(), origin),
         );
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
@@ -8699,7 +8823,7 @@ impl App {
                         ui,
                         &self.font,
                         waypoint_view,
-                        self.camera.position,
+                        self.camera.eye(),
                         self.waypoints.list(server, world),
                         style,
                     );
@@ -8763,6 +8887,7 @@ impl App {
                     now,
                     !self.grabbed,
                 );
+                self.hud.draw_chat_overlay(ui, now);
             }
         } else {
             self.menu
@@ -9859,6 +9984,17 @@ fn crosshair_over_entity(
     )
 }
 
+/// Adds the shadow of something standing at `exact`, relative to the
+/// shadows' origin.
+fn push_shadow(shadows: &mut Shadows, world: &World, exact: DVec3) {
+    let origin = shadows.origin();
+    if let Some(ground_y) = shadow_ground(world, exact.as_vec3()) {
+        let ground_y = ground_y - origin.y as f32;
+        let radius = mako_render::shadows::SHADOW_RADIUS;
+        shadows.push(rel(exact, origin), ground_y, radius);
+    }
+}
+
 fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     let x = position.x.floor() as i32;
     let z = position.z.floor() as i32;
@@ -10054,6 +10190,116 @@ mod tests {
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn only_a_swing_of_our_own_arm_is_echoed() {
+        assert!(is_own_swing(5, EntityEvent::Swing, Some(5)));
+        assert!(!is_own_swing(6, EntityEvent::Swing, Some(5)));
+        assert!(!is_own_swing(5, EntityEvent::Hurt, Some(5)));
+        assert!(!is_own_swing(5, EntityEvent::Swing, None));
+    }
+
+    /// Server packets of StrafePvP's join check, byte for byte from two packet recordings of
+    /// 2026-12-13 (15:56 failed, 16:19 passed): join, the two teleports, the iron trapdoor platform
+    /// at y 204 of the failed run, held item -1 then 2, a swing of our own arm, then a boat at
+    /// y 3000 with the var int id 0xca7884ca (negative as an i32) and Attach Entity seating us.
+    const STRAFE_JOIN: &[&str] = &[
+        "08402000000000000040a77000000000004020000000000000000000000000000000",
+        "084020000000000000c0a5d00000000000402000000000000000000000c2b4000002",
+        "21000000000000000001000100",
+        "2200000000000000004044ccf01445ccf01446ccf01447ccf01448ccf01449ccf0144accf0144bccf01454ccf01455ccf01456ccf01457ccf01458ccf01459ccf0145accf0145bccf01464ccf01465ccf01466ccf01467ccf01468ccf01469ccf0146accf0146bccf01474ccf01475ccf01476ccf01477ccf01478ccf01479ccf0147accf0147bccf01484ccf01485ccf01486ccf01487ccf01488ccf01489ccf0148accf0148bccf01494ccf01495ccf01496ccf01497ccf01498ccf01499ccf0149accf0149bccf014a4ccf014a5ccf014a6ccf014a7ccf014a8ccf014a9ccf014aaccf014abccf014b4ccf014b5ccf014b6ccf014b7ccf014b8ccf014b9ccf014baccf014bbccf014",
+        "09ff",
+        "0902",
+        "0be0ccf1a00e00",
+        "0eca89e2d30c01000001000001770000000100000000000000",
+        "1be41c6660ca7884ca00",
+    ];
+    /// The passing run then removed the boat, seated us on a minecart (type 10) with the same id
+    /// at y 2984, and removed that too.
+    const STRAFE_REMOUNT: &[&str] = &[
+        "1301ca89e2d30c",
+        "0eca89e2d30c0a000001000001750000000100000000000000",
+        "1be41c6660ca7884ca00",
+    ];
+    const STRAFE_PLAYER: i32 = 0xe41c_6660_u32 as i32;
+    const STRAFE_VEHICLE: i32 = 0xca78_84ca_u32 as i32;
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// Polls until the packets sent so far have reached `world`, returning the vehicle the last
+    /// Attach Entity named (resolved the way the app resolves it).
+    fn poll_until(
+        net: &mut crate::net::NetSession,
+        world: &mut mako_world::World,
+        done: impl Fn(&mako_world::World, Option<Option<i32>>) -> bool,
+    ) -> Option<Option<i32>> {
+        let start = std::time::Instant::now();
+        let mut vehicle = None;
+        while !done(world, vehicle) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "packets never arrived"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+            if let Some(id) = net.poll(world).unwrap().vehicle {
+                vehicle = Some(attached_vehicle(id));
+            }
+        }
+        vehicle
+    }
+
+    #[test]
+    fn strafe_join_check_seats_us_on_its_boat_through_the_real_packet_path() {
+        let (mut net, mut server) = crate::net::tests::Server::connect(STRAFE_PLAYER);
+        let mut world = mako_world::World::new();
+        for packet in STRAFE_JOIN {
+            server.send_raw(&hex(packet));
+        }
+        let vehicle = poll_until(&mut net, &mut world, |_, v| v.is_some()).unwrap();
+        // Before the fix every negative id meant "get off", so this was None and we never rode.
+        assert_eq!(vehicle, Some(STRAFE_VEHICLE));
+        // Held Item -1 is ignored and 2 selects slot 2 (`jc_held_slot_minus_one_*`).
+        assert_eq!(world.inventory.selected(), 2);
+        let mount = mount_of(&world.entities, STRAFE_VEHICLE).expect("the boat is in the world");
+        assert!(mount.boat);
+        let boat = world.entities.get(STRAFE_VEHICLE).unwrap();
+        assert_eq!(boat.pos.to_blocks(), (8.0, 3000.0, 8.0));
+
+        server.send_raw(&hex(STRAFE_REMOUNT[0]));
+        poll_until(&mut net, &mut world, |w, _| {
+            w.entities.get(STRAFE_VEHICLE).is_none()
+        });
+        assert!(mount_of(&world.entities, STRAFE_VEHICLE).is_none());
+        for packet in &STRAFE_REMOUNT[1..] {
+            server.send_raw(&hex(packet));
+        }
+        let vehicle = poll_until(&mut net, &mut world, |_, v| v.is_some()).unwrap();
+        assert_eq!(vehicle, Some(STRAFE_VEHICLE));
+        let mount =
+            mount_of(&world.entities, STRAFE_VEHICLE).expect("the minecart is in the world");
+        assert!(!mount.boat);
+        assert_eq!(attached_vehicle(-1), None);
+    }
+
+    #[test]
+    fn leaving_a_vehicle_stands_the_rider_on_top_of_it() {
+        // AstralMC's join check: the player rides a dropped item at y 7.625 and is dismounted.
+        let mut entities = mako_world::Entities::default();
+        let item = mako_world::EntityKind::Object { kind: 2, data: 1 };
+        let pos = mako_world::FixedPos {
+            x: 3 * 32,
+            y: 244,
+            z: 3 * 32,
+        };
+        entities.spawn(7, mako_world::Entity::new(item, pos, 0, 0));
+        assert_eq!(vehicle_top(&entities, 7), Some([3.0, 7.875, 3.0]));
+        assert_eq!(vehicle_top(&entities, 8), None);
+    }
 
     #[test]
     fn chat_is_trimmed_and_blank_chat_is_not_sent() {
@@ -11190,6 +11436,7 @@ mod tests {
                 forward,
                 right,
                 up,
+                origin: camera.render_origin(),
             };
             let mut boxes = Boxes::default();
             app.collect_entity_buckets(&mut boxes, 0.0, &frustum, camera.position);
@@ -11228,6 +11475,207 @@ mod tests {
         assert!(built(&mut app) > ahead);
     }
 
+    fn cull_camera(eye: DVec3, yaw: f32, pitch: f32) -> Camera {
+        let mut camera = Camera::new(eye.as_vec3(), yaw, pitch);
+        camera.set_eye(eye);
+        camera
+    }
+
+    /// Yaw every 15 degrees, pitch from -85 to 85 degrees.
+    fn cull_looks() -> impl Iterator<Item = (f32, f32)> {
+        (0..24).flat_map(|yaw| {
+            (-5..=5).map(move |pitch| {
+                (
+                    (yaw as f32 * 15.0).to_radians(),
+                    (pitch as f32 * 17.0).to_radians(),
+                )
+            })
+        })
+    }
+
+    /// Feet of a player whose body centre is `distance` blocks along the view.
+    fn player_feet_along(camera: &Camera, distance: f64) -> DVec3 {
+        camera.eye() + camera.forward().as_dvec3() * distance - DVec3::Y * 0.9
+    }
+
+    #[test]
+    fn a_player_in_front_passes_the_cull_far_from_the_origin() {
+        let app = zoom_app();
+        for base in [900_000.0, 29_999_000.0] {
+            let eye = DVec3::new(base + 0.37, 70.62, base + 0.71);
+            for (yaw, pitch) in cull_looks() {
+                let camera = cull_camera(eye, yaw, pitch);
+                let frustum = app.view_frustum(&camera);
+                assert!(
+                    player_in_view(&frustum, player_feet_along(&camera, 3.0)),
+                    "{base}: yaw {yaw} pitch {pitch}"
+                );
+                // The cull box reaches 3.5 blocks, so test one well behind.
+                assert!(
+                    !player_in_view(&frustum, player_feet_along(&camera, -8.0)),
+                    "{base}: behind, yaw {yaw} pitch {pitch}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn player_culling_near_the_origin_is_unchanged() {
+        let app = zoom_app();
+        let (aspect, eye_shape) = app.view_shape();
+        for (yaw, pitch) in cull_looks() {
+            let camera = cull_camera(DVec3::new(0.37, 70.62, -0.71), yaw, pitch);
+            let absolute =
+                mako_render::Frustum::from_view_proj(&camera.view_proj_with(aspect, eye_shape));
+            let frustum = app.view_frustum(&camera);
+            for x in -8..=8 {
+                for y in -4..=4 {
+                    for z in -8..=8 {
+                        let feet = DVec3::new(
+                            f64::from(x) * 9.3 + 0.13,
+                            70.0 + f64::from(y) * 9.3 + 0.29,
+                            f64::from(z) * 9.3 - 0.41,
+                        );
+                        let world = feet.as_vec3();
+                        assert_eq!(
+                            absolute.intersects_aabb(
+                                world - PLAYER_CULL_BELOW,
+                                world + PLAYER_CULL_ABOVE
+                            ),
+                            player_in_view(&frustum, feet),
+                            "yaw {yaw} pitch {pitch} at {feet}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn players_drawn(app: &mut App, camera: &Camera) -> bool {
+        let frustum = app.view_frustum(camera);
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let view = EntityView {
+            camera,
+            frustum: &frustum,
+            forward,
+            right,
+            up,
+            origin: camera.render_origin(),
+        };
+        let mut boxes = Boxes::default();
+        app.collect_entity_buckets(&mut boxes, 0.0, &frustum, camera.position);
+        let buckets = std::mem::take(&mut app.entity_buckets);
+        let mut mesh = EntityMesh::default();
+        app.push_players(&mut mesh, view, Lighting::FULL, &buckets);
+        app.entity_buckets = buckets;
+        !mesh.is_empty()
+    }
+
+    /// Runs `ticks` animation ticks and removes finished deaths, as frames do.
+    fn run_ticks(app: &mut App, ticks: u32) {
+        for _ in 0..ticks {
+            app.animator
+                .advance(crate::sim::TICK_SECONDS as f32, &app.world.entities);
+            app.finish_deaths();
+        }
+    }
+
+    #[test]
+    fn a_player_respawned_under_the_same_id_stays_drawn() {
+        let mut app = zoom_app();
+        let camera = cull_camera(DVec3::new(0.5, 70.62, 0.5), 0.0, 0.0);
+        let feet = player_feet_along(&camera, 3.0);
+        let at = mako_world::FixedPos {
+            x: (feet.x * 32.0).round() as i32,
+            y: (feet.y * 32.0).round() as i32,
+            z: (feet.z * 32.0).round() as i32,
+        };
+        let player = || Entity::new(EntityKind::Player { uuid: 7 }, at, 0, 0);
+        // Death status at the start of the batch: the batch must not start the
+        // old death on the respawned player (with `same_batch`), and a death
+        // already running must not finish on it (without).
+        for same_batch in [true, false] {
+            app.world = World::new();
+            let mut changes = crate::net::Changes::default();
+            crate::net::spawn_entity(&mut app.world, &mut changes, 7, player());
+            animate_batch(&mut app.animator, &app.world.entities, &changes);
+            run_ticks(&mut app, 2);
+            let mut changes = crate::net::Changes::default();
+            changes.entity_events.push((7, EntityEvent::Death));
+            if !same_batch {
+                animate_batch(&mut app.animator, &app.world.entities, &changes);
+                run_ticks(&mut app, 10);
+                changes = crate::net::Changes::default();
+            }
+            app.world.entities.remove(7);
+            crate::net::spawn_entity(&mut app.world, &mut changes, 7, player());
+            animate_batch(&mut app.animator, &app.world.entities, &changes);
+            run_ticks(&mut app, 30);
+            assert!(
+                app.world.entities.get(7).is_some(),
+                "same batch {same_batch}"
+            );
+            assert!(players_drawn(&mut app, &camera), "same batch {same_batch}");
+        }
+
+        // Without a respawn the death still ends with the player removed.
+        app.world = World::new();
+        let mut changes = crate::net::Changes::default();
+        crate::net::spawn_entity(&mut app.world, &mut changes, 7, player());
+        animate_batch(&mut app.animator, &app.world.entities, &changes);
+        let mut changes = crate::net::Changes::default();
+        changes.entity_events.push((7, EntityEvent::Death));
+        animate_batch(&mut app.animator, &app.world.entities, &changes);
+        run_ticks(&mut app, 30);
+        assert!(app.world.entities.get(7).is_none());
+        assert!(!players_drawn(&mut app, &camera));
+    }
+
+    #[test]
+    fn a_player_far_from_the_origin_is_drawn() {
+        let mut app = zoom_app();
+        let eye = DVec3::new(900_000.37, 70.62, 900_000.71);
+        for (id, yaw, pitch, drawn) in [
+            (9, 0.0, 0.0, true),
+            (10, 1.3, -0.4, true),
+            (11, 0.0, 0.0, false),
+        ] {
+            let camera = cull_camera(eye, yaw, pitch);
+            let distance = if drawn { 3.0 } else { -8.0 };
+            let feet = player_feet_along(&camera, distance);
+            app.world = World::new();
+            let at = mako_world::FixedPos {
+                x: (feet.x * 32.0).round() as i32,
+                y: (feet.y * 32.0).round() as i32,
+                z: (feet.z * 32.0).round() as i32,
+            };
+            app.world
+                .entities
+                .spawn(id, Entity::new(EntityKind::Player { uuid: 9 }, at, 0, 0));
+            app.animator.track(&app.world.entities);
+            let frustum = app.view_frustum(&camera);
+            let forward = camera.forward();
+            let right = forward.cross(Vec3::Y).normalize_or_zero();
+            let up = right.cross(forward).normalize_or_zero();
+            let view = EntityView {
+                camera: &camera,
+                frustum: &frustum,
+                forward,
+                right,
+                up,
+                origin: camera.render_origin(),
+            };
+            let mut boxes = Boxes::default();
+            app.collect_entity_buckets(&mut boxes, 0.0, &frustum, camera.position);
+            let buckets = std::mem::take(&mut app.entity_buckets);
+            let mut mesh = EntityMesh::default();
+            app.push_players(&mut mesh, view, Lighting::FULL, &buckets);
+            assert_eq!(!mesh.is_empty(), drawn, "yaw {yaw} pitch {pitch}");
+        }
+    }
+
     #[test]
     fn rod_hand_sits_half_a_block_in_front_of_the_body() {
         let base = Vec3::new(1.0, 2.0, 3.0);
@@ -11252,7 +11700,7 @@ mod tests {
         app.animator.advance(0.075, &app.world.entities);
         let sample = app.animator.get(5).unwrap().sample(app.animator.partial());
         let expected = rod_hand(sample.position + Vec3::Y * ROD_HAND_HEIGHT, sample.body_yaw);
-        let hand = app.owner_hand(5).unwrap();
+        let hand = app.owner_hand(5).unwrap().as_vec3();
         assert!((hand - expected).length() < 1e-6);
         let raw = app.world.entities.get(5).unwrap().pos.to_blocks();
         assert!((f64::from(hand.x) - raw.0).abs() > 0.01);
@@ -11478,18 +11926,24 @@ mod tests {
         app.perspective = Perspective::Front;
         let front = app.render_camera(0.0);
         let screen = (320.0, 180.0);
-        let (x, y) = crate::waypoints::project(app.marker_view(&front), eye, screen)
+        // The marker view is camera-relative: points go in relative to the
+        // camera's render origin.
+        let local = |camera: &Camera, at: Vec3| rel(at.as_dvec3(), camera.render_origin());
+        let (x, y) = crate::waypoints::project(app.marker_view(&front), local(&front, eye), screen)
             .expect("the player is in front of the front camera");
         assert!((x - 160.0).abs() < 1.0 && (y - 90.0).abs() < 1.0, "{x} {y}");
 
         app.perspective = Perspective::First;
         let normal = app.render_camera(0.0);
         let side = eye + ahead + normal.forward().cross(Vec3::Y).normalize() * 2.0;
-        let (wide, _) = crate::waypoints::project(app.marker_view(&normal), side, screen).unwrap();
+        let (wide, _) =
+            crate::waypoints::project(app.marker_view(&normal), local(&normal, side), screen)
+                .unwrap();
         app.mods.zoom.set_held(true);
         let zoomed = app.render_camera(0.5);
         let (narrow, _) =
-            crate::waypoints::project(app.marker_view(&zoomed), side, screen).unwrap();
+            crate::waypoints::project(app.marker_view(&zoomed), local(&zoomed, side), screen)
+                .unwrap();
         assert!(narrow > wide + 1.0, "{wide} {narrow}");
     }
 

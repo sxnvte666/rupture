@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3, Vec4};
+use glam::{DVec3, IVec3, Mat4, Vec3, Vec4};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Frustum {
@@ -36,6 +36,54 @@ impl Frustum {
             );
             n.dot(far) + p.w >= 0.0
         })
+    }
+}
+
+/// A frustum from a camera-relative view-projection
+/// (`Camera::relative_view_proj_*`) and the render origin it is relative to.
+///
+/// World positions are moved to the origin in f64 before the test, so culling
+/// keeps the same precision at 900,000 or 29,999,000 blocks as at 0,0. The
+/// absolute f32 view-projection loses whole blocks there and culled boxes that
+/// were in plain view.
+#[derive(Debug, Clone, Copy)]
+pub struct OriginFrustum {
+    frustum: Frustum,
+    origin: IVec3,
+}
+
+impl OriginFrustum {
+    /// `relative_view_proj` must map positions relative to `origin`.
+    pub fn new(relative_view_proj: &Mat4, origin: IVec3) -> Self {
+        Self {
+            frustum: Frustum::from_view_proj(relative_view_proj),
+            origin,
+        }
+    }
+
+    pub fn origin(&self) -> IVec3 {
+        self.origin
+    }
+
+    /// The frustum in origin-relative coordinates.
+    pub fn relative(&self) -> &Frustum {
+        &self.frustum
+    }
+
+    /// `at` relative to the origin, subtracted in f64.
+    pub fn rel(&self, at: DVec3) -> Vec3 {
+        (at - self.origin.as_dvec3()).as_vec3()
+    }
+
+    /// Tests the box from `at + min` to `at + max`; `at` is a world position.
+    pub fn intersects_around(&self, at: DVec3, min: Vec3, max: Vec3) -> bool {
+        let at = self.rel(at);
+        self.frustum.intersects_aabb(at + min, at + max)
+    }
+
+    /// Tests a box already given relative to the origin.
+    pub fn intersects_relative(&self, min: Vec3, max: Vec3) -> bool {
+        self.frustum.intersects_aabb(min, max)
     }
 }
 
@@ -88,5 +136,99 @@ mod tests {
     #[test]
     fn box_around_camera_is_visible() {
         assert!(frustum().intersects_aabb(Vec3::splat(-8.0), Vec3::splat(8.0)));
+    }
+
+    const ASPECT: f32 = 16.0 / 9.0;
+    const PLAYER_MIN: Vec3 = Vec3::new(-0.3, 0.0, -0.3);
+    const PLAYER_MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
+
+    fn camera_at(eye: DVec3, yaw: f32, pitch: f32) -> Camera {
+        let mut camera = Camera::new(eye.as_vec3(), yaw, pitch);
+        camera.set_eye(eye);
+        camera
+    }
+
+    /// Yaw every 15 degrees and pitch from -85 to 85 degrees.
+    fn look_grid() -> impl Iterator<Item = (f32, f32)> {
+        (0..24).flat_map(|yaw| {
+            (-5..=5).map(move |pitch| {
+                (
+                    (yaw as f32 * 15.0).to_radians(),
+                    (pitch as f32 * 17.0).to_radians(),
+                )
+            })
+        })
+    }
+
+    /// Feet of a player whose body centre is `distance` blocks along the
+    /// camera's view (negative: behind it).
+    fn player_along(camera: &Camera, distance: f64) -> DVec3 {
+        camera.eye() + camera.forward().as_dvec3() * distance - DVec3::Y * 0.9
+    }
+
+    fn player_seen(frustum: &OriginFrustum, feet: DVec3) -> bool {
+        frustum.intersects_around(feet, PLAYER_MIN, PLAYER_MAX)
+    }
+
+    #[test]
+    fn a_player_in_front_passes_the_cull_far_from_the_origin() {
+        for base in [900_000.0, 29_999_000.0] {
+            let eye = DVec3::new(base + 0.37, 70.62, base + 0.71);
+            for (yaw, pitch) in look_grid() {
+                let camera = camera_at(eye, yaw, pitch);
+                let frustum = camera.origin_frustum(ASPECT, Mat4::IDENTITY);
+                assert!(
+                    player_seen(&frustum, player_along(&camera, 3.0)),
+                    "{base}: yaw {yaw} pitch {pitch}"
+                );
+                assert!(
+                    !player_seen(&frustum, player_along(&camera, -3.0)),
+                    "{base}: behind, yaw {yaw} pitch {pitch}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_absolute_frustum_loses_players_at_the_world_edge() {
+        let eye = DVec3::new(29_999_000.37, 70.62, 29_999_000.71);
+        let missed = look_grid()
+            .filter(|&(yaw, pitch)| {
+                let camera = camera_at(eye, yaw, pitch);
+                let absolute = Frustum::from_view_proj(&camera.view_proj(ASPECT));
+                let feet = player_along(&camera, 3.0).as_vec3();
+                !absolute.intersects_aabb(feet + PLAYER_MIN, feet + PLAYER_MAX)
+            })
+            .count();
+        assert!(missed > 0);
+    }
+
+    #[test]
+    fn origin_frustum_matches_the_absolute_one_near_zero() {
+        let mut checked = 0;
+        for (yaw, pitch) in look_grid() {
+            let camera = camera_at(DVec3::new(0.37, 70.62, -0.71), yaw, pitch);
+            let absolute = Frustum::from_view_proj(&camera.view_proj(ASPECT));
+            let relative = camera.origin_frustum(ASPECT, Mat4::IDENTITY);
+            for x in -6..=6 {
+                for y in -6..=6 {
+                    for z in -6..=6 {
+                        let at = DVec3::new(
+                            f64::from(x) * 7.3 + 0.13,
+                            70.0 + f64::from(y) * 7.3 + 0.29,
+                            f64::from(z) * 7.3 - 0.41,
+                        );
+                        let world = at.as_vec3();
+                        assert_eq!(
+                            absolute.intersects_aabb(world + PLAYER_MIN, world + PLAYER_MAX),
+                            relative.intersects_around(at, PLAYER_MIN, PLAYER_MAX),
+                            "yaw {yaw} pitch {pitch} at {at}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
     }
 }

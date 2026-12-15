@@ -9,9 +9,10 @@ use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, FrameContent,
-    HandArm, LabelStyle, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
-    PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
+    ARMOUR_SLOTS, CAPE_SEGMENTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension,
+    FrameContent, HandArm, LabelStyle, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind,
+    MobLook, PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState,
+    mesh_sections,
 };
 
 use crate::app::{
@@ -763,16 +764,19 @@ const SCENE_POTIONS: [PotionLine; 3] = [
         id: 1,
         amplifier: 1,
         ticks: 1780,
+        sprite: None,
     },
     PotionLine {
         id: 5,
         amplifier: 0,
         ticks: 610,
+        sprite: None,
     },
     PotionLine {
         id: 12,
         amplifier: 0,
         ticks: 5200,
+        sprite: None,
     },
 ];
 
@@ -1379,6 +1383,7 @@ fn interaction_world() -> Result<World> {
         yaw,
         pitch,
         adventure: false,
+        spectator: false,
         local: false,
         own_id: None,
         own_uuid: None,
@@ -1546,7 +1551,7 @@ fn snapshot_player(
         skin,
         cape: cape.map(|slot| Cape {
             slot,
-            swing: CapeSwing::new([0.0, 0.0, 0.0], body_yaw, 0.0, 0.0, false),
+            shape: [CapeSwing::REST; CAPE_SEGMENTS],
         }),
         layers: SKIN_PARTS_ALL,
         local: false,
@@ -3070,6 +3075,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
+    // `MAKO_SNAPSHOT_GLINT_TIME=<seconds>` sets the glint clock for world glints, to compare two shots of one scene.
+    if let Some(seconds) = std::env::var("MAKO_SNAPSHOT_GLINT_TIME")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        renderer.set_glint_time(seconds);
+    }
     let mut font = BitmapFont::from_atlas(&[]);
     let mut hud = Hud::new(font.clone());
     let head_scene = matches!(
@@ -3373,8 +3385,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.debug = true;
         renderer.capture(&camera)?;
         let player = &sim.player;
-        let frustum =
-            mako_render::Frustum::from_view_proj(&camera.view_proj(width as f32 / height as f32));
+        let frustum = camera.origin_frustum(width as f32 / height as f32, glam::Mat4::IDENTITY);
         let adapter = renderer.adapter_info();
         info.fps = 144;
         info.fps_shown = 120;
@@ -3618,7 +3629,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if tiles_scene {
         let mut view = crate::tile_view::TileView::load(&atlas, &renderer);
-        view.sync(&world, &mut renderer, 0.5, camera.position.to_array());
+        view.sync(
+            &world,
+            &mut renderer,
+            0.5,
+            (camera.position.to_array(), glam::IVec3::ZERO),
+        );
         let reader = camera.position.to_array();
         let start = std::time::Instant::now();
         for tick in 0..=20 {

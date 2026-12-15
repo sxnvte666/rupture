@@ -120,7 +120,24 @@ pub fn raycast_block(
     direction: [f64; 3],
     max_distance: f64,
 ) -> Option<BlockHit> {
-    if direction.iter().all(|&d| d == 0.0) || max_distance <= 0.0 {
+    raycast_block_in(world, origin, direction, max_distance, &mut Vec::new())
+}
+
+/// [`raycast_block`] with a caller-owned scratch list for the block boxes, for
+/// callers that trace every tick (projectiles).
+pub fn raycast_block_in(
+    world: &impl CollisionWorld,
+    origin: [f64; 3],
+    direction: [f64; 3],
+    max_distance: f64,
+    boxes: &mut Vec<Aabb>,
+) -> Option<BlockHit> {
+    // A NaN or infinite input would keep the walk below from ever ending.
+    if direction.iter().all(|&d| d == 0.0)
+        || max_distance <= 0.0
+        || !max_distance.is_finite()
+        || !origin.iter().chain(&direction).all(|v| v.is_finite())
+    {
         return None;
     }
     let start = [
@@ -129,14 +146,13 @@ pub fn raycast_block(
         floor_double(origin[2]),
     ];
     let mut best: Option<Candidate> = None;
-    let mut boxes = Vec::new();
     probe(
         world,
         origin,
         direction,
         max_distance,
         start,
-        &mut boxes,
+        boxes,
         &mut best,
     );
 
@@ -175,7 +191,7 @@ pub fn raycast_block(
             direction,
             max_distance,
             block,
-            &mut boxes,
+            boxes,
             &mut best,
         );
     }
@@ -241,6 +257,18 @@ mod tests {
 
     fn hit_pos(hit: &BlockHit) -> (i32, i32, i32) {
         (hit.pos[0], hit.pos[1], hit.pos[2])
+    }
+
+    #[test]
+    fn non_finite_rays_end_without_a_hit() {
+        let shapes = Shapes::default();
+        let mut boxes = Vec::new();
+        for (origin, direction) in [
+            ([f64::NAN, 64.0, 0.5], [0.3, 0.4, 0.5]),
+            ([0.5, 64.0, 0.5], [f64::INFINITY, 0.1, 0.1]),
+        ] {
+            assert!(raycast_block_in(&shapes, origin, direction, 1.0, &mut boxes).is_none());
+        }
     }
 
     #[test]

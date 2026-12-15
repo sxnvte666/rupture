@@ -92,6 +92,7 @@ const fn build_mobs() -> [Option<EntitySize>; 256] {
 const fn build_objects() -> [Option<EntitySize>; 256] {
     let mut t = [None; 256];
     t[1] = solid(1.5, 0.6, true);
+    t[2] = passive(0.25, 0.25);
     t[10] = solid(0.98, 0.7, true);
     t[50] = passive(0.98, 0.98);
     t[51] = solid(2.0, 2.0, true);

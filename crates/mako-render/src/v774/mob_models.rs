@@ -526,7 +526,7 @@ pub const MOB_MODELS: [MobModel; 14] = [
     ),
 ];
 
-fn push_cube(
+pub(crate) fn push_cube(
     out: &mut Vec<MobQuad>,
     m: Mat4,
     cube: &Cube,

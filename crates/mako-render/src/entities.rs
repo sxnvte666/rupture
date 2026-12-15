@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec3};
+use glam::{IVec3, Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
     GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_SKULL_TOP, GUI_WINDOWS_TOP, HeldModel, Image,
@@ -13,14 +13,14 @@ use crate::cosmetic_model::{Attach, CosmeticModel};
 use crate::daylight::FogUniform;
 use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
-use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
+use crate::frame_uniforms::{FrameUniforms, Slot, ViewUniform};
 use crate::hearts::{self, HeartBar};
 use crate::player_model::{
-    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CapeSwing, INVENTORY_DEPTH,
-    InventoryLook, MODEL_LIFT, MODEL_SCALE, PARTS, PIXEL, PartKind, PlayerPose, Skeleton, SkinBox,
-    armour_boxes, armour_layer, box_faces, cape_matrix, corpse_root_matrix, display_matrix,
-    entity_shade, hand_matrix, inventory_light, inventory_matrix, old_held_matrix, render_feet,
-    root_matrix, skin_boxes, sleep_root_matrix,
+    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CAPE_SEGMENTS, CapeShape,
+    INVENTORY_DEPTH, InventoryLook, MODEL_LIFT, MODEL_SCALE, PARTS, PIXEL, PartKind, PlayerPose,
+    Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_rows, corpse_root_matrix,
+    display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, old_held_matrix,
+    render_feet, root_matrix, skin_boxes, sleep_root_matrix,
 };
 use crate::quad_indices::{ENTITY_QUAD_WINDING, QuadIndices};
 use crate::queue_gate::GatedQueue;
@@ -43,20 +43,7 @@ const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
 const _: () = assert!(SHEET_HEIGHT <= 8192);
 pub const HD_CAPES: u16 = 3;
-const FLOATING_CAPE_STRIPS: usize = 8;
 const FLOATING_MODEL_TILT: f32 = 24.0;
-const FLOATING_CAPE_HALF: f32 = 0.5;
-const FLOATING_CAPE_BACK: f32 = 0.125;
-
-#[derive(Debug, Clone, Copy)]
-pub struct FloatingCape {
-    pub slot: u16,
-    pub anchor: (f32, f32),
-    pub height: f32,
-    pub yaw: f32,
-    pub time: f32,
-    pub wave: f32,
-}
 
 pub const HD_CAPE_SCALE: u32 = 15;
 pub const HD_CAPE_WIDTH: u32 = 22 * HD_CAPE_SCALE;
@@ -212,9 +199,33 @@ pub(crate) enum Layer {
 
 const LAYERS: usize = 8;
 const INITIAL_ENTITY_QUADS: u32 = 16_384;
-const GLINT_SCALE: f32 = 3.0;
+/// Glint tiles per block of model space: an item model is one block wide, so
+/// it shows one tile like its 16 pixel inventory icon (`ui.wgsl` `GLINT_TILE`).
+const GLINT_SCALE: f32 = 1.0;
 const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
-const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
+/// Seconds per tile of the two glint layers, the same as `ui.wgsl`
+/// `glint_color`; the second layer runs the other way.
+const GLINT_LAYER_PERIODS: [f32; 2] = [3.0, -4.873];
+
+/// The scroll of the two glint layers in tiles at `seconds` on the glint clock:
+/// first layer in `x, y`, second in `z, w`. Wrapped to one tile so the shader
+/// keeps its precision however long the clock runs.
+pub(crate) fn glint_offsets(seconds: f32) -> [f32; 4] {
+    let t = if seconds.is_finite() { seconds } else { 0.0 };
+    let [a, b] = GLINT_LAYER_PERIODS.map(|period| (t / period).rem_euclid(1.0));
+    [a, 0.0, b, 0.0]
+}
+
+/// What the entity shader sees in its frame uniform: the shared view and the
+/// glint scroll, which the shader adds to the static glint coordinates.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct EntityFrame {
+    view: ViewUniform,
+    glint: [f32; 4],
+}
+
+const ENTITY_FRAME_SIZE: u64 = std::mem::size_of::<EntityFrame>() as u64;
 
 #[derive(Debug, Default)]
 pub(crate) struct Batch {
@@ -238,7 +249,7 @@ impl Batch {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cape {
     pub slot: u16,
-    pub swing: CapeSwing,
+    pub shape: CapeShape,
 }
 
 /// A model cosmetic a player wears, with the slot of its texture in the cosmetic band of the entity sheet.
@@ -385,12 +396,12 @@ pub struct EntityMesh {
     pub(crate) batches: [Batch; LAYERS],
     lamp: [f32; 3],
     glint_on: bool,
-    glint_time: f32,
     glint_tint: [f32; 3],
     old_held: bool,
     armour_hurt: bool,
     ghost: bool,
     hd_capes: u8,
+    still_capes: bool,
     worn: Vec<WornModel>,
     /// 3D skin layers per skin slot, classic and slim (`skin_mesh`).
     skin_meshes:
@@ -399,6 +410,9 @@ pub struct EntityMesh {
     eye: Option<Vec3>,
     /// Whether the player drawn now is close enough for its skin mesh.
     mesh_here: bool,
+    /// The integer block world positions in this mesh are relative to; zero
+    /// means absolute positions.
+    origin: IVec3,
 }
 
 impl Default for EntityMesh {
@@ -407,16 +421,17 @@ impl Default for EntityMesh {
             batches: Default::default(),
             lamp: [1.0; 3],
             glint_on: false,
-            glint_time: 0.0,
             glint_tint: GLINT_VANILLA_TINT,
             old_held: false,
             armour_hurt: false,
             ghost: false,
             hd_capes: 0,
+            still_capes: false,
             worn: Vec::new(),
             skin_meshes: std::collections::HashMap::new(),
             eye: None,
             mesh_here: true,
+            origin: IVec3::ZERO,
         }
     }
 }
@@ -458,13 +473,21 @@ impl EntityMesh {
         self.skin_meshes.clear();
     }
 
+    /// Sets the integer block the positions pushed into this mesh are
+    /// relative to. Callers far from 0,0 subtract it in f64 before handing
+    /// positions over, so vertices keep their precision; zero (the default)
+    /// means absolute world positions.
+    pub fn set_origin(&mut self, origin: IVec3) {
+        self.origin = origin;
+    }
+
+    pub fn origin(&self) -> IVec3 {
+        self.origin
+    }
+
     /// The camera position this frame, so far players show the flat outer layer.
     pub fn set_eye(&mut self, eye: Vec3) {
         self.eye = Some(eye);
-    }
-
-    pub fn set_glint_time(&mut self, seconds: f32) {
-        self.glint_time = seconds;
     }
 
     pub fn set_ghost(&mut self, ghost: bool) {
@@ -488,12 +511,15 @@ impl EntityMesh {
         if !corners.iter().all(|c| c.is_finite()) {
             return;
         }
-        let t = self.glint_time;
         let [tr, tg, tb] = self.glint_tint;
         let batch = &mut self.batches[Layer::Glint as usize];
         for ((pos, l), base) in corners.iter().zip(local).zip(base) {
-            let u = (l.x + l.z * 0.5) * GLINT_SCALE + t * GLINT_SCROLL[0];
-            let v = (l.y - l.x * 0.3 + l.z * 0.7) * GLINT_SCALE + t * GLINT_SCROLL[1];
+            // Static coordinates; `fs_glint` turns and scrolls them by the
+            // frame's glint clock. A front face (x right, y up) maps like the
+            // inventory icon (x right, y down); z shears in so side and top
+            // faces of boxes never collapse to a line.
+            let u = (l.x + l.z) * GLINT_SCALE;
+            let v = (l.z * 0.5 - l.y) * GLINT_SCALE;
             batch.vertices.push(EntityVertex {
                 pos: pos.to_array(),
                 uv: [u, v],
@@ -510,6 +536,7 @@ impl EntityMesh {
     pub fn clear(&mut self) {
         self.lamp = [1.0; 3];
         self.hd_capes = 0;
+        self.still_capes = false;
         self.worn.clear();
         for batch in &mut self.batches {
             batch.vertices.clear();
@@ -592,6 +619,10 @@ impl EntityMesh {
 
     pub fn uses_hd_cape(&self, index: u16) -> bool {
         self.hd_capes & (1 << index) != 0
+    }
+
+    pub fn holds_capes(&self) -> bool {
+        self.still_capes
     }
 
     #[cfg(test)]
@@ -817,70 +848,6 @@ impl EntityMesh {
         self.cosmetic_model(&worn.model, worn.texture, matrix, inventory_light(), 0.0);
     }
 
-    pub fn floating_cape(&mut self, cape: &FloatingCape) {
-        let look = InventoryLook {
-            body_yaw: cape.yaw,
-            head_yaw: 0.0,
-            head_pitch: 0.0,
-            tilt: 0.0,
-        };
-        let gui = inventory_matrix(
-            cape.anchor.0,
-            cape.anchor.1,
-            cape.height / MODEL_SCALE,
-            look,
-        );
-        let centre = Mat4::from_translation(Vec3::new(
-            0.0,
-            MODEL_LIFT - FLOATING_CAPE_HALF,
-            -FLOATING_CAPE_BACK,
-        ));
-        let m = cape_matrix(
-            gui * root_matrix(Vec3::ZERO, cape.yaw, false) * centre,
-            CapeSwing::default(),
-            false,
-        );
-        let (origin, scale) = if let Some(index) = hd_cape_index(cape.slot) {
-            self.hd_capes |= 1 << index;
-            (hd_cape_origin(index), HD_CAPE_SCALE as f32)
-        } else {
-            (slot_origin(cape.slot), 1.0)
-        };
-        let light = inventory_light();
-        let faces = box_faces(&CAPE_BOX);
-        let strips = FLOATING_CAPE_STRIPS as f32;
-        for face in &faces[..4] {
-            let normal = m.transform_vector3(face.normal).normalize_or_zero();
-            let shade = entity_shade(light * normal);
-            let color = [shade, shade, shade, 1.0];
-            let [u0, v0, u1, v1] = face.uv.map(|c| c * scale);
-            let [c0, c1, c2, c3] = face.corners;
-            let row = |t: f32| {
-                let sway = cape.wave * t * (cape.time * 1.7 + t * 4.2).sin();
-                let at = |a: Vec3, b: Vec3| {
-                    let p = a + (b - a) * t;
-                    Vec3::new(p.x, p.y, p.z + sway)
-                };
-                (at(c0, c3), at(c1, c2))
-            };
-            for strip in 0..FLOATING_CAPE_STRIPS {
-                let (ta, tb) = (strip as f32 / strips, (strip + 1) as f32 / strips);
-                let (left_a, right_a) = row(ta);
-                let (left_b, right_b) = row(tb);
-                let corners =
-                    [left_a, right_a, right_b, left_b].map(|c| m.transform_point3(c * PIXEL));
-                let (va, vb) = (v0 + (v1 - v0) * ta, v0 + (v1 - v0) * tb);
-                let uv = [
-                    sheet_uv(origin, u0, va),
-                    sheet_uv(origin, u1, va),
-                    sheet_uv(origin, u1, vb),
-                    sheet_uv(origin, u0, vb),
-                ];
-                self.quad(Layer::Model, corners, uv, color, [1.0, 0.0]);
-            }
-        }
-    }
-
     pub fn showcase_player(
         &mut self,
         player: &PlayerInstance,
@@ -894,6 +861,7 @@ impl EntityMesh {
             head_pitch: 0.0,
             tilt: 0.0,
         };
+        self.still_capes = true;
         self.posed_player(player, anchor, look, scale, None, None);
     }
 
@@ -975,22 +943,14 @@ impl EntityMesh {
             );
         }
         if let Some(cape) = player.cape {
-            let m = cape_matrix(cape_root, cape.swing, player.pose.sneaking);
+            let rows = cape_rows(cape_root, &cape.shape, player.pose.sneaking);
             let (origin, scale) = if let Some(index) = hd_cape_index(cape.slot) {
                 self.hd_capes |= 1 << index;
                 (hd_cape_origin(index), HD_CAPE_SCALE as f32)
             } else {
                 (slot_origin(cape.slot), 1.0)
             };
-            self.scaled_box(
-                Layer::Model,
-                &CAPE_BOX,
-                m,
-                light,
-                (origin, scale),
-                [1.0; 4],
-                [1.0, 0.0],
-            );
+            self.cape_cloth(&rows, light, (origin, scale));
         }
         let armour_hurt = if self.armour_hurt { hurt } else { 0.0 };
         self.armour_set(&player.armour, &skeleton, root, light, armour_hurt);
@@ -1270,6 +1230,55 @@ impl EntityMesh {
             if self.glint_on {
                 let local = face.corners.map(|c| c * PIXEL);
                 self.glint_quad(corners, local, uv);
+            }
+        }
+    }
+
+    fn cape_cloth(
+        &mut self,
+        rows: &[Mat4; CAPE_SEGMENTS + 1],
+        light: Mat3,
+        (origin, scale): ((u32, u32), f32),
+    ) {
+        let segments = CAPE_SEGMENTS as f32;
+        for face in box_faces(&CAPE_BOX) {
+            let [u0, v0, u1, v1] = face.uv.map(|c| c * scale);
+            let [c0, c1, c2, c3] = face.corners;
+            let flat = face.normal.y != 0.0;
+            let strips = if flat { 1 } else { CAPE_SEGMENTS };
+            for strip in 0..strips {
+                let (near, far) = match (flat, face.normal.y > 0.0) {
+                    (true, false) => (0, 0),
+                    (true, true) => (CAPE_SEGMENTS, CAPE_SEGMENTS),
+                    (false, _) => (strip, strip + 1),
+                };
+                let normal = rows[near]
+                    .transform_vector3(face.normal)
+                    .normalize_or_zero();
+                let shade = entity_shade(light * normal);
+                let color = [
+                    shade * self.lamp[0],
+                    shade * self.lamp[1],
+                    shade * self.lamp[2],
+                    1.0,
+                ];
+                let corners = [(c0, near), (c1, near), (c2, far), (c3, far)]
+                    .map(|(c, row)| rows[row].transform_point3(Vec3::new(c.x, 0.0, c.z) * PIXEL));
+                let (va, vb) = if flat {
+                    (v0, v1)
+                } else {
+                    (
+                        v0 + (v1 - v0) * strip as f32 / segments,
+                        v0 + (v1 - v0) * (strip + 1) as f32 / segments,
+                    )
+                };
+                let uv = [
+                    sheet_uv(origin, u0, va),
+                    sheet_uv(origin, u1, va),
+                    sheet_uv(origin, u1, vb),
+                    sheet_uv(origin, u0, vb),
+                ];
+                self.quad(Layer::Model, corners, uv, color, [1.0, 0.0]);
             }
         }
     }
@@ -1736,7 +1745,7 @@ impl Stream {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.binding(slot, VIEW_UNIFORM_SIZE),
+                    resource: uniforms.binding(slot, ENTITY_FRAME_SIZE),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -1771,13 +1780,18 @@ impl Stream {
         arena: &mut FrameArena,
         (view_proj, origin): (&Mat4, Vec3),
         mesh: &EntityMesh,
+        glint_time: f32,
     ) -> u32 {
         self.ranges = [Range::default(); LAYERS];
         self.vertices = None;
         if mesh.is_empty() {
             return 0;
         }
-        uniforms.set_view(self.slot, view_proj, origin);
+        let frame = EntityFrame {
+            view: ViewUniform::new(view_proj, origin),
+            glint: glint_offsets(glint_time),
+        };
+        uniforms.set(self.slot, bytemuck::bytes_of(&frame));
         let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
         let Some(vertices) = arena.reserve((vertex_count * VERTEX_SIZE) as u64) else {
             return 0;
@@ -1838,6 +1852,8 @@ pub struct EntityRenderer {
     world: Stream,
     gui: Stream,
     hand: Stream,
+    /// The glint clock in seconds, shared by the world, GUI and hand streams.
+    glint_time: f32,
 }
 
 const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
@@ -1879,7 +1895,7 @@ impl EntityRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -2117,7 +2133,15 @@ impl EntityRenderer {
             world,
             gui,
             hand,
+            glint_time: 0.0,
         }
+    }
+
+    /// Sets the glint clock (seconds, already scaled by the Glint colour
+    /// mod's speed). Read at prepare, so every glint drawn this frame moves,
+    /// whatever mesh it comes from.
+    pub fn set_glint_time(&mut self, seconds: f32) {
+        self.glint_time = if seconds.is_finite() { seconds } else { 0.0 };
     }
 
     fn write_region(&self, queue: &GatedQueue, data: &[u8], origin: (u32, u32), layout: Region) {
@@ -2349,10 +2373,10 @@ impl EntityRenderer {
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        let origin = uniforms.origin();
+        let origin = uniforms.offset(mesh.origin());
         let quads = self
             .world
-            .prepare(uniforms, arena, (view_proj, origin), mesh);
+            .prepare(uniforms, arena, (view_proj, origin), mesh, self.glint_time);
         if quads > 0 {
             self.quad_indices.ensure(device, quads);
         }
@@ -2366,9 +2390,13 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        let quads = self
-            .gui
-            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
+        let quads = self.gui.prepare(
+            uniforms,
+            arena,
+            (projection, Vec3::ZERO),
+            mesh,
+            self.glint_time,
+        );
         if quads > 0 {
             self.quad_indices.ensure(device, quads);
         }
@@ -2382,9 +2410,13 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        let quads = self
-            .hand
-            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
+        let quads = self.hand.prepare(
+            uniforms,
+            arena,
+            (projection, Vec3::ZERO),
+            mesh,
+            self.glint_time,
+        );
         if quads > 0 {
             self.quad_indices.ensure(device, quads);
         }
@@ -3053,6 +3085,43 @@ mod tests {
         assert_eq!(mesh.glint_tint, GLINT_VANILLA_TINT);
     }
 
+    #[test]
+    fn glint_offsets_move_with_time_like_the_inventory_glint() {
+        let still = glint_offsets(0.0);
+        assert_eq!(still, [0.0; 4]);
+        let later = glint_offsets(1.0);
+        assert_ne!(later, still);
+        // ui.wgsl: first layer t / 3, second -t / 4.873, in tiles.
+        assert!((later[0] - 1.0 / 3.0).abs() < 1e-6);
+        assert!((later[2] - (1.0 - 1.0 / 4.873)).abs() < 1e-6);
+        assert_ne!(glint_offsets(1.5), later);
+        // Wrapped to one tile, also deep into the clock, and safe on bad input.
+        for t in [0.25, 59.9, 3599.0] {
+            assert!(glint_offsets(t).iter().all(|o| (0.0..1.0).contains(o)));
+        }
+        assert_eq!(glint_offsets(f32::NAN), [0.0; 4]);
+    }
+
+    #[test]
+    fn glint_quads_are_static_and_the_shader_scrolls_them() {
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y];
+        let mut mesh = EntityMesh::default();
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let uv: Vec<_> = mesh.batches[Layer::Glint as usize]
+            .vertices
+            .iter()
+            .map(|v| v.uv)
+            .collect();
+        assert_eq!(uv, [[0.0, 0.0], [1.0, 0.0], [1.0, -1.0], [0.0, -1.0]]);
+        assert_eq!(
+            ENTITY_FRAME_SIZE,
+            crate::frame_uniforms::VIEW_UNIFORM_SIZE + 16
+        );
+        let wgsl = include_str!("entities.wgsl");
+        let glint = &wgsl[wgsl.find("fn fs_glint").unwrap()..];
+        assert!(glint.contains("frame.glint.xy") && glint.contains("frame.glint.zw"));
+    }
+
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {
         let (x0, y0) = (origin.0 as f32, origin.1 as f32);
         vertices.iter().all(|v| {
@@ -3138,11 +3207,11 @@ mod tests {
             layers: 0,
             cape: Some(Cape {
                 slot: 3,
-                swing: CapeSwing::default(),
+                shape: Default::default(),
             }),
             ..player(SkinModel::Classic, true)
         });
-        assert_eq!(mesh.quad_count(), 7 * 6);
+        assert_eq!(mesh.quad_count(), 6 * 6 + 4 * CAPE_SEGMENTS + 2);
         let cape = &mesh.batches[0].vertices[6 * 24..];
         assert!(in_cell(cape, slot_origin(3), 22.0, 17.0));
     }
@@ -3169,7 +3238,7 @@ mod tests {
             layers: 0,
             cape: Some(Cape {
                 slot: hd_cape_slot(1),
-                swing: CapeSwing::default(),
+                shape: Default::default(),
             }),
             ..player(SkinModel::Classic, true)
         });
@@ -3274,6 +3343,55 @@ mod tests {
                 .iter()
                 .all(|v| v.color == colour && v.extra[0] == 2.0)
         );
+    }
+
+    /// A practice arena far from 0,0 (eu.minemen.club arenas sit here).
+    const FAR_FEET: glam::DVec3 = glam::DVec3::new(898_700.3, 93.0, 898_745.7);
+    const NEAR_FEET: glam::DVec3 = glam::DVec3::new(0.3, 93.0, 0.7);
+
+    /// Builds a name tag over a player at `feet` the way the client does:
+    /// relative to the render origin of a camera a few blocks away, with the
+    /// subtraction done in f64. Returns the text vertices as offsets from the
+    /// player's feet.
+    fn tag_offsets(feet: glam::DVec3) -> Vec<Vec3> {
+        let eye = feet + glam::DVec3::new(2.4, 1.62, -3.1);
+        let origin = eye.floor().as_ivec3();
+        let mut mesh = EntityMesh::default();
+        mesh.set_origin(origin);
+        let anchor = (feet + glam::DVec3::Y * 2.3 - origin.as_dvec3()).as_vec3();
+        let glyphs = [(b'M', 0.0), (b'a', 6.0), (b'k', 12.0), (b'o', 17.0)];
+        mesh.label(anchor, Vec3::X, Vec3::Y, 23.0, glyphs.into_iter(), false);
+        let feet = (feet - origin.as_dvec3()).as_vec3();
+        mesh.batches[Layer::Label as usize]
+            .vertices
+            .iter()
+            .map(|v| Vec3::from(v.pos) - feet)
+            .collect()
+    }
+
+    #[test]
+    fn far_name_tags_keep_the_glyph_spacing_they_have_at_zero() {
+        let near = tag_offsets(NEAR_FEET);
+        let far = tag_offsets(FAR_FEET);
+        assert_eq!(near.len(), 4 * 4);
+        assert_eq!(near.len(), far.len());
+        for (a, b) in near.iter().zip(&far) {
+            assert!((*a - *b).abs().max_element() < 1e-3, "{a} vs {b}");
+        }
+        // The same tag in absolute f32 world positions, as before: a glyph
+        // pixel (~0.026 blocks) is below the 1/16 block f32 step out there.
+        let mut absolute = EntityMesh::default();
+        let glyphs = [(b'M', 0.0), (b'a', 6.0), (b'k', 12.0), (b'o', 17.0)];
+        let anchor = (FAR_FEET + glam::DVec3::Y * 2.3).as_vec3();
+        absolute.label(anchor, Vec3::X, Vec3::Y, 23.0, glyphs.into_iter(), false);
+        let feet = FAR_FEET.as_vec3();
+        let worst = absolute.batches[Layer::Label as usize]
+            .vertices
+            .iter()
+            .zip(&near)
+            .map(|(v, n)| ((Vec3::from(v.pos) - feet) - *n).abs().max_element())
+            .fold(0.0, f32::max);
+        assert!(worst > 1e-3, "absolute positions lost {worst}");
     }
 
     #[test]

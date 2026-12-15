@@ -1,6 +1,8 @@
 struct Frame {
     view_proj: mat4x4<f32>,
     origin: vec4<f32>,
+    // Glint scroll in tiles: first layer in xy, second in zw.
+    glint: vec4<f32>,
 };
 
 struct Fog {
@@ -47,7 +49,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.uv = v.uv;
     out.color = v.color;
     out.extra = v.extra;
-    out.rel = v.pos - fog.eye_start.xyz;
+    out.rel = v.pos - frame.origin.xyz - fog.eye_start.xyz;
     return out;
 }
 
@@ -75,17 +77,34 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
 const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 8192.0);
 const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4160.0);
 
+fn glint_rotate(p: vec2<f32>, degrees: f32) -> vec2<f32> {
+    let a = radians(degrees);
+    let c = cos(a);
+    let s = sin(a);
+    return vec2<f32>(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+fn glint_layer(p: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
+    let pixel = GLINT_ORIGIN + fract(p) * 64.0;
+    let c = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE).rgb * tint;
+    return c * c;
+}
+
+// Two layers at different angles and speeds added onto the item, the same as
+// `glint_color` in ui.wgsl. v.uv holds static glint coordinates in tiles, the
+// scroll comes from the frame, so the glint moves even on a reused mesh.
 @fragment
 fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
     let base = textureSample(sheet, sheet_sampler, v.extra);
+    let first = glint_rotate(v.uv, 30.0) + frame.glint.xy;
+    let second = glint_rotate(v.uv, -60.0) + frame.glint.zw;
+    let a = glint_layer(first, v.color.rgb);
+    let b = glint_layer(second, v.color.rgb);
     if (base.a < 0.1) {
         discard;
     }
-    let t = fract(v.uv);
-    let pixel = GLINT_ORIGIN + t * 64.0;
-    let g = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
     let f = fog_factor(length(v.rel));
-    return vec4<f32>(g.rgb * v.color.rgb * 0.8 * (1.0 - f), 1.0);
+    return vec4<f32>((a + b) * (1.0 - f), 1.0);
 }
 
 const EMISSIVE_CELL: vec2<f32> = vec2<f32>(64.0, 32.0);

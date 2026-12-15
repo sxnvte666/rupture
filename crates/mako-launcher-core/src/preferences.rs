@@ -64,7 +64,17 @@ pub struct Preferences {
     pub start_server: Option<String>,
     pub keep_open: bool,
     pub vertical_sync: bool,
+    /// The installed launcher theme (a file name in the `themes` folder), or `None` for the default look.
+    pub launcher_theme: Option<String>,
+    /// Light launcher: no animated scene, particles or video, to save CPU and battery.
+    pub light_launcher: bool,
+    /// Colours of the launcher follow the theme the game uses.
+    pub match_game_theme: bool,
+    /// Volume of the theme's interface sounds, 0 to 100.
+    pub sound_volume: u8,
 }
+
+pub const MAX_SOUND_VOLUME: u8 = 100;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -82,6 +92,10 @@ impl Default for Preferences {
             start_server: None,
             keep_open: false,
             vertical_sync: true,
+            launcher_theme: None,
+            light_launcher: false,
+            match_game_theme: false,
+            sound_volume: 60,
         }
     }
 }
@@ -105,6 +119,9 @@ impl Preferences {
             .is_some_and(|address| !servers::valid_address(address))
         {
             bail!("That server address is not valid.");
+        }
+        if self.sound_volume > MAX_SOUND_VOLUME {
+            bail!("The sound volume must be between 0 and 100.");
         }
         for (index, key) in self.enabled_mods.iter().enumerate() {
             if !mods::usable(key) || self.enabled_mods[..index].contains(key) {
@@ -209,6 +226,17 @@ pub fn save(path: &Path, preferences: &Preferences) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_volume_defaults_to_60_and_stops_at_100() {
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.sound_volume, 60);
+        assert!(!preferences.match_game_theme);
+        preferences.sound_volume = 100;
+        assert!(preferences.validate().is_ok());
+        preferences.sound_volume = 101;
+        assert!(preferences.validate().is_err());
+    }
 
     #[test]
     fn rejects_invalid_names_versions_and_mods() {

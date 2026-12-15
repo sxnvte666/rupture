@@ -6,6 +6,7 @@ use super::hud::{SoundHolder, read_opt_nbt, write_opt_nbt};
 use super::login;
 use super::metadata::Particle;
 use super::nbt::{Nbt, read_network_nbt, read_optional_network_nbt, write_network_nbt};
+use super::{read_count, write_count};
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_f32, read_f64, read_i8, read_i16, read_i32, read_i64,
     read_remaining, read_string, read_u8, read_uuid, read_var_int, read_var_long, write_bool,
@@ -15,15 +16,8 @@ use crate::codec::{
 use crate::error::{Error, Result};
 use crate::packet::{Packet, packet_id};
 
-pub const MAX_WORLD_NAMES: usize = 1024;
-pub const MAX_SECTION_BLOCK_CHANGES: usize = 4096;
 pub const MAX_CHAT_COMMAND_CHARS: usize = 256;
-pub const MAX_COMMAND_NODES: usize = 1 << 16;
-pub const MAX_COMMAND_CHILDREN: usize = 1024;
 pub const MAX_PLUGIN_MESSAGE_BYTES: usize = 1 << 20;
-pub const MAX_PARTICLE_COUNT: i32 = 1 << 16;
-pub const MAX_EXPLOSION_PARTICLES: usize = 1024;
-pub const MAX_MAP_ICONS: usize = 256;
 pub const MAX_MAP_COLORS: usize = 128 * 128;
 pub const MAX_BOOK_PAGES: usize = 100;
 pub const MAX_BOOK_PAGE_CHARS: usize = 8191;
@@ -386,7 +380,7 @@ impl CommandNode {
                 value: i32::from(kind),
             });
         }
-        let count = bounded_count(r, MAX_COMMAND_CHILDREN)?;
+        let count = read_count(r, 1)?;
         let mut children = Vec::with_capacity(count.min(64));
         for _ in 0..count {
             children.push(read_var_int(r)?);
@@ -446,7 +440,7 @@ impl CommandNode {
             flags |= 32;
         }
         write_u8(out, flags);
-        write_var_int(out, check_len(self.children.len(), MAX_COMMAND_CHILDREN)?);
+        write_count(out, self.children.len())?;
         for &child in &self.children {
             write_var_int(out, child);
         }
@@ -525,7 +519,7 @@ pub mod clientbound {
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
             write_i32(out, self.entity_id);
             write_bool(out, self.hardcore);
-            write_var_int(out, self.world_names.len() as i32);
+            write_count(out, self.world_names.len())?;
             for name in &self.world_names {
                 write_string(out, name, MAX_STRING_CHARS)?;
             }
@@ -544,15 +538,8 @@ pub mod clientbound {
             whole_body(r, |s| {
                 let entity_id = read_i32(s)?;
                 let hardcore = read_bool(s)?;
-                let count = read_var_int(s)?;
-                let count = usize::try_from(count)
-                    .ok()
-                    .filter(|&n| n <= MAX_WORLD_NAMES)
-                    .ok_or(Error::TooManyEntries {
-                        len: count.max(0) as usize,
-                        max: MAX_WORLD_NAMES,
-                    })?;
-                let mut world_names = Vec::with_capacity(count);
+                let count = read_count(s, 1)?;
+                let mut world_names = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
                     world_names.push(read_string(s, MAX_STRING_CHARS)?);
                 }
@@ -887,14 +874,8 @@ pub mod clientbound {
         const ID: i32 = 0x52;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            if self.records.len() > MAX_SECTION_BLOCK_CHANGES {
-                return Err(Error::TooManyEntries {
-                    len: self.records.len(),
-                    max: MAX_SECTION_BLOCK_CHANGES,
-                });
-            }
             write_i64(out, self.section.to_packed());
-            write_var_int(out, self.records.len() as i32);
+            write_count(out, self.records.len())?;
             for record in &self.records {
                 record.write(out);
             }
@@ -904,15 +885,10 @@ pub mod clientbound {
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
                 let section = SectionPos::from_packed(read_i64(s)?);
-                let count = read_var_int(s)?;
-                let count = usize::try_from(count)
-                    .ok()
-                    .filter(|&n| n <= MAX_SECTION_BLOCK_CHANGES)
-                    .ok_or(Error::TooManyEntries {
-                        len: count.max(0) as usize,
-                        max: MAX_SECTION_BLOCK_CHANGES,
-                    })?;
-                let mut records = Vec::with_capacity(count);
+                // A section has 4096 blocks, but nothing stops a server from
+                // repeating a position, so only the packet bytes bound this.
+                let count = read_count(s, 1)?;
+                let mut records = Vec::with_capacity(count.min(4096));
                 for _ in 0..count {
                     records.push(SectionBlockChange::read(s)?);
                 }
@@ -1134,7 +1110,7 @@ pub mod clientbound {
         const ID: i32 = 0x10;
 
         fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-            write_var_int(out, check_len(self.nodes.len(), MAX_COMMAND_NODES)?);
+            write_count(out, self.nodes.len())?;
             for node in &self.nodes {
                 node.write(out)?;
             }
@@ -1144,7 +1120,8 @@ pub mod clientbound {
 
         fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
             whole_body(r, |s| {
-                let count = bounded_count(s, MAX_COMMAND_NODES)?;
+                // Each node is at least a flags byte and a child count.
+                let count = read_count(s, 2)?;
                 let mut nodes = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     nodes.push(CommandNode::read(s)?);
@@ -1312,9 +1289,6 @@ pub mod clientbound {
                 write_f32(out, v);
             }
             write_f32(out, self.speed);
-            if self.count < 0 {
-                return Err(Error::NegativeLength(i64::from(self.count)));
-            }
             write_i32(out, self.count);
             self.particle.write(out)
         }
@@ -1326,16 +1300,10 @@ pub mod clientbound {
                 let position = [read_f64(s)?, read_f64(s)?, read_f64(s)?];
                 let offset = [read_f32(s)?, read_f32(s)?, read_f32(s)?];
                 let speed = read_f32(s)?;
+                // The count is a plain Int with no limit. It is not an array
+                // length, so it allocates nothing here; the client decides how
+                // many particles to spawn for zero, negative or huge counts.
                 let count = read_i32(s)?;
-                if count < 0 {
-                    return Err(Error::NegativeLength(i64::from(count)));
-                }
-                if count > MAX_PARTICLE_COUNT {
-                    return Err(Error::TooManyEntries {
-                        len: count as usize,
-                        max: MAX_PARTICLE_COUNT as usize,
-                    });
-                }
                 Ok(Self {
                     long_distance,
                     always_show,
@@ -1385,10 +1353,7 @@ pub mod clientbound {
             }
             self.particle.write(out)?;
             self.sound.write(out)?;
-            write_var_int(
-                out,
-                check_len(self.block_particles.len(), MAX_EXPLOSION_PARTICLES)?,
-            );
+            write_count(out, self.block_particles.len())?;
             for entry in &self.block_particles {
                 entry.particle.write(out)?;
                 write_f32(out, entry.scaling);
@@ -1410,7 +1375,8 @@ pub mod clientbound {
                 };
                 let particle = Particle::read(s)?;
                 let sound = SoundHolder::read(s)?;
-                let count = bounded_count(s, MAX_EXPLOSION_PARTICLES)?;
+                // Each entry is at least a particle id, two floats and a weight.
+                let count = read_count(s, 10)?;
                 let mut block_particles = Vec::with_capacity(count.min(64));
                 for _ in 0..count {
                     block_particles.push(ExplosionParticle {
@@ -1721,7 +1687,7 @@ pub mod clientbound {
             match &self.icons {
                 Some(icons) => {
                     write_bool(out, true);
-                    write_var_int(out, check_len(icons.len(), MAX_MAP_ICONS)?);
+                    write_count(out, icons.len())?;
                     for icon in icons {
                         write_var_int(out, icon.kind);
                         write_i8(out, icon.x);
@@ -1765,7 +1731,8 @@ pub mod clientbound {
                 let scale = read_i8(s)?;
                 let locked = read_bool(s)?;
                 let icons = if read_bool(s)? {
-                    let count = bounded_count(s, MAX_MAP_ICONS)?;
+                    // An icon is at least a type, x, z, direction and name flag.
+                    let count = read_count(s, 5)?;
                     let mut icons = Vec::with_capacity(count.min(64));
                     for _ in 0..count {
                         icons.push(MapIcon {
@@ -2656,6 +2623,32 @@ pub mod serverbound {
         }
     }
 
+    /// Custom Payload: a message on a plugin channel.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PluginMessage {
+        pub channel: String,
+        pub data: Vec<u8>,
+    }
+
+    impl Packet for PluginMessage {
+        const ID: i32 = 0x15;
+
+        fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+            write_string(out, &self.channel, MAX_STRING_CHARS)?;
+            out.extend_from_slice(&self.data);
+            Ok(())
+        }
+
+        fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+            whole_body(r, |s| {
+                Ok(Self {
+                    channel: read_string(s, MAX_STRING_CHARS)?,
+                    data: read_remaining(s, MAX_PLUGIN_MESSAGE_BYTES)?,
+                })
+            })
+        }
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct EditBook {
         pub hand: i32,
@@ -3375,10 +3368,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn section_blocks_update_rejects_oversized_counts() {
+    fn section_blocks_update_takes_repeats_and_rejects_lying_counts() {
+        let section = SectionPos { x: 0, y: 0, z: 0 };
+        let repeated = cb::SectionBlocksUpdate {
+            section,
+            records: (0..5000u32)
+                .map(|i| SectionBlockChange {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    state: i,
+                })
+                .collect(),
+        };
+        assert_eq!(
+            cb::decode(&repeated.encode().unwrap()).unwrap(),
+            PlayPacket::SectionBlocksUpdate(repeated)
+        );
+
         let mut raw = vec![cb::SectionBlocksUpdate::ID as u8];
-        write_i64(&mut raw, SectionPos { x: 0, y: 0, z: 0 }.to_packed());
-        write_var_int(&mut raw, (MAX_SECTION_BLOCK_CHANGES + 1) as i32);
+        write_i64(&mut raw, section.to_packed());
+        write_var_int(&mut raw, i32::MAX);
         assert!(matches!(
             cb::decode(&raw),
             Err(Error::TooManyEntries { .. })
@@ -3508,7 +3518,7 @@ pub(crate) mod tests {
         }
 
         let mut too_many = vec![cb::Commands::ID as u8];
-        write_var_int(&mut too_many, (MAX_COMMAND_NODES + 1) as i32);
+        write_var_int(&mut too_many, i32::MAX);
         assert!(matches!(
             cb::decode(&too_many),
             Err(Error::TooManyEntries { .. })
@@ -3544,7 +3554,7 @@ pub(crate) mod tests {
         let mut too_many_children = vec![cb::Commands::ID as u8];
         write_var_int(&mut too_many_children, 1);
         too_many_children.push(COMMAND_NODE_ROOT);
-        write_var_int(&mut too_many_children, (MAX_COMMAND_CHILDREN + 1) as i32);
+        write_var_int(&mut too_many_children, i32::MAX);
         assert!(matches!(
             cb::decode(&too_many_children),
             Err(Error::TooManyEntries { .. })
@@ -3683,6 +3693,14 @@ pub(crate) mod tests {
             Err(Error::ArrayTooLong { .. })
         ));
 
+        let outgoing = sb::PluginMessage {
+            channel: "mako:control".into(),
+            data: b"{\"v\":1}".to_vec(),
+        };
+        let bytes = outgoing.encode().unwrap();
+        assert_eq!(bytes[0], 0x15);
+        assert_eq!(sb::PluginMessage::decode(&bytes).unwrap(), outgoing);
+
         let response = sb::CookieResponse(CookieResponse {
             key: "mako:test".into(),
             value: Some(vec![9, 9]),
@@ -3760,35 +3778,25 @@ pub(crate) mod tests {
             cb::decode(&particles.encode().unwrap()).unwrap(),
             PlayPacket::LevelParticles(Box::new(particles))
         );
-        let mut too_many_particles = vec![cb::LevelParticles::ID as u8];
-        write_bool(&mut too_many_particles, false);
-        write_bool(&mut too_many_particles, false);
-        for _ in 0..3 {
-            write_f64(&mut too_many_particles, 0.0);
+        for count in [i32::MAX, 1 << 20, -1, i32::MIN] {
+            let packet = cb::LevelParticles {
+                long_distance: false,
+                always_show: false,
+                position: [0.0; 3],
+                offset: [0.0; 3],
+                speed: 0.0,
+                count,
+                particle: Particle {
+                    id: 0,
+                    data: ParticleData::None,
+                },
+            };
+            assert_eq!(
+                cb::decode(&packet.encode().unwrap()).unwrap(),
+                PlayPacket::LevelParticles(Box::new(packet)),
+                "a particle count of {count} must not disconnect"
+            );
         }
-        for _ in 0..4 {
-            write_f32(&mut too_many_particles, 0.0);
-        }
-        write_i32(&mut too_many_particles, MAX_PARTICLE_COUNT + 1);
-        write_var_int(&mut too_many_particles, 0);
-        assert!(matches!(
-            cb::decode(&too_many_particles),
-            Err(Error::TooManyEntries { .. })
-        ));
-        let mut negative_particles = vec![cb::LevelParticles::ID as u8];
-        write_bool(&mut negative_particles, false);
-        write_bool(&mut negative_particles, false);
-        for _ in 0..3 {
-            write_f64(&mut negative_particles, 0.0);
-        }
-        for _ in 0..4 {
-            write_f32(&mut negative_particles, 0.0);
-        }
-        write_i32(&mut negative_particles, -1);
-        assert!(matches!(
-            cb::decode(&negative_particles),
-            Err(Error::NegativeLength(_))
-        ));
 
         let explosion = cb::Explosion {
             center: [10.0, 62.5, -4.0],
@@ -3820,7 +3828,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             cb::decode(&explosion.encode().unwrap()).unwrap(),
-            PlayPacket::Explosion(Box::new(explosion))
+            PlayPacket::Explosion(Box::new(explosion.clone()))
         );
         let mut too_many_ep = vec![cb::Explosion::ID as u8];
         for _ in 0..3 {
@@ -3831,11 +3839,29 @@ pub(crate) mod tests {
         write_bool(&mut too_many_ep, false);
         write_var_int(&mut too_many_ep, 0);
         write_var_int(&mut too_many_ep, 1);
-        write_var_int(&mut too_many_ep, (MAX_EXPLOSION_PARTICLES + 1) as i32);
+        write_var_int(&mut too_many_ep, i32::MAX);
         assert!(matches!(
             cb::decode(&too_many_ep),
             Err(Error::TooManyEntries { .. })
         ));
+        let big_explosion = cb::Explosion {
+            block_particles: (0..2000)
+                .map(|weight| cb::ExplosionParticle {
+                    particle: Particle {
+                        id: 0,
+                        data: ParticleData::None,
+                    },
+                    scaling: 1.0,
+                    speed: 1.0,
+                    weight,
+                })
+                .collect(),
+            ..explosion
+        };
+        assert_eq!(
+            cb::decode(&big_explosion.encode().unwrap()).unwrap(),
+            PlayPacket::Explosion(Box::new(big_explosion))
+        );
 
         assert_eq!(
             cb::decode(&cb::PlayerCombatEnter.encode().unwrap()).unwrap(),
@@ -3994,7 +4020,7 @@ pub(crate) mod tests {
         write_i8(&mut too_many_icons, 0);
         write_bool(&mut too_many_icons, false);
         write_bool(&mut too_many_icons, true);
-        write_var_int(&mut too_many_icons, (MAX_MAP_ICONS + 1) as i32);
+        write_var_int(&mut too_many_icons, i32::MAX);
         assert!(matches!(
             cb::decode(&too_many_icons),
             Err(Error::TooManyEntries { .. })
@@ -4201,5 +4227,102 @@ pub(crate) mod tests {
         assert!(cb::decode(&over).is_err());
 
         assert!(cb::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn command_tree_with_thousands_of_root_commands_decodes() {
+        let literals = 3000;
+        let mut nodes = vec![CommandNode {
+            kind: COMMAND_NODE_ROOT,
+            executable: false,
+            restricted: false,
+            children: (1..=literals).collect(),
+            redirect: None,
+            name: None,
+            parser: None,
+            properties: CommandProperties::None,
+            suggestion: None,
+        }];
+        for i in 0..literals {
+            nodes.push(CommandNode {
+                kind: COMMAND_NODE_LITERAL,
+                executable: true,
+                restricted: false,
+                children: Vec::new(),
+                redirect: None,
+                name: Some(format!("plugin{i}")),
+                parser: None,
+                properties: CommandProperties::None,
+                suggestion: None,
+            });
+        }
+        let packet = cb::Commands { nodes, root: 0 };
+        let PlayPacket::Commands(decoded) = cb::decode(&packet.encode().unwrap()).unwrap() else {
+            panic!("not a command tree");
+        };
+        assert_eq!(decoded.nodes[0].children.len(), 3000);
+        assert_eq!(*decoded, packet);
+    }
+
+    #[test]
+    fn command_tree_with_a_lying_length_fails_cleanly() {
+        let mut raw = vec![cb::Commands::ID as u8];
+        write_var_int(&mut raw, i32::MAX);
+        raw.extend_from_slice(&[0; 8]);
+        assert!(matches!(
+            cb::decode(&raw),
+            Err(Error::TooManyEntries { max: 4, .. })
+        ));
+
+        let mut raw = vec![cb::Commands::ID as u8];
+        write_var_int(&mut raw, 1);
+        write_u8(&mut raw, COMMAND_NODE_ROOT);
+        write_var_int(&mut raw, i32::MAX);
+        write_var_int(&mut raw, 0);
+        assert!(matches!(
+            cb::decode(&raw),
+            Err(Error::TooManyEntries { .. })
+        ));
+    }
+
+    #[test]
+    fn many_world_names_and_map_icons_decode() {
+        let mut join = login();
+        join.world_names = (0..3000).map(|i| format!("plugin:world_{i}")).collect();
+        assert_eq!(
+            cb::decode(&join.encode().unwrap()).unwrap(),
+            PlayPacket::Login(Box::new(join))
+        );
+
+        let map = cb::MapItemData {
+            map_id: 1,
+            scale: 0,
+            locked: false,
+            icons: Some(
+                (0..1000)
+                    .map(|i| cb::MapIcon {
+                        kind: 0,
+                        x: i as i8,
+                        z: 0,
+                        direction: 0,
+                        name: None,
+                    })
+                    .collect(),
+            ),
+            patch: None,
+        };
+        assert_eq!(
+            cb::decode(&map.encode().unwrap()).unwrap(),
+            PlayPacket::MapItemData(Box::new(map))
+        );
+
+        let mut lying = vec![cb::Login::ID as u8];
+        write_i32(&mut lying, 1);
+        write_bool(&mut lying, false);
+        write_var_int(&mut lying, i32::MAX);
+        assert!(matches!(
+            cb::decode(&lying),
+            Err(Error::TooManyEntries { .. })
+        ));
     }
 }

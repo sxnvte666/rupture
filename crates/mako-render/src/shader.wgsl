@@ -195,9 +195,15 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 fn surface(uv0: vec2<f32>, uv1: vec2<f32>, tint: vec3<f32>, overlay: f32, shade: vec3<f32>) -> vec4<f32> {
     let base = textureSample(atlas, atlas_sampler, uv0);
-    let over = textureSample(atlas, atlas_sampler, uv1);
-    let base_rgb = base.rgb * mix(tint, vec3<f32>(1.0), overlay);
-    let rgb = mix(base_rgb, over.rgb * tint, over.a * overlay);
+    // Only grass block sides carry an overlay; skip the second atlas read for every other face.
+    // Derivatives are taken here, in uniform control flow, so the branch can sample with them.
+    let dx = dpdx(uv1);
+    let dy = dpdy(uv1);
+    if overlay == 0.0 {
+        return vec4<f32>(base.rgb * tint * shade, base.a);
+    }
+    let over = textureSampleGrad(atlas, atlas_sampler, uv1, dx, dy);
+    let rgb = mix(base.rgb, over.rgb * tint, over.a);
     return vec4<f32>(rgb * shade, base.a);
 }
 

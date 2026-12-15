@@ -16,7 +16,7 @@ use mako_protocol::play::clientbound::{
     AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
     PlayerAbilities as AbilitiesIn, PlayerPositionAndLook as ServerTeleport, RemoveEntityEffect,
 };
-use mako_protocol::play::players::{EntityMetadata, metadata_flags};
+use mako_protocol::play::players::{Animation, EntityMetadata, metadata_flags};
 use mako_protocol::play::serverbound::{
     PlayerAbilities as AbilitiesOut, PlayerBlockPlacement, STEER_JUMP, STEER_UNMOUNT, SteerVehicle,
 };
@@ -456,6 +456,13 @@ fn apply_wire(
                 packet.flags,
             );
         }
+        0x0b => {
+            // A swing of our own arm sent by the server is echoed back (Mako's `is_own_swing`).
+            let packet = Animation::decode_body(&mut body)?;
+            if packet.entity_id == own_id && packet.animation == 0 {
+                ours.push("swing".to_string());
+            }
+        }
         0x1c => {
             let packet = EntityMetadata::decode_body(&mut body)?;
             if packet.entity_id == own_id
@@ -762,10 +769,13 @@ impl FallReplay {
     }
 
     fn verify(self, name: &str) -> Vec<String> {
-        if self.landings == 0 {
-            return vec![format!("{name}: fall scenario never landed")];
-        }
         let server_damage = self.initial_health - self.health;
+        // A fall caught by cobweb never lands within the trace; the per-tick fall distance is then the check.
+        if self.landings == 0 && server_damage != 0.0 {
+            return vec![format!(
+                "{name}: fall scenario never landed, java server applied {server_damage}"
+            )];
+        }
         if f64::from(self.damage) != server_damage {
             return vec![format!(
                 "{name}: predicted fall damage {}, java server applied {server_damage}",
@@ -1439,13 +1449,16 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
                     let packet = AttachEntity::decode_body(&mut bytes.as_slice())?;
                     if packet.entity_id == own_id
-                        && packet.vehicle_id < 0
+                        && packet.vehicle_id == mako_world::NO_ENTITY
                         && message.get("player_after").is_some()
                     {
                         diff.extend(dismount_mismatches(message, tick)?);
                         return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
                     }
-                    if packet.entity_id != own_id || packet.vehicle_id < 0 || packet.leash {
+                    if packet.entity_id != own_id
+                        || packet.vehicle_id == mako_world::NO_ENTITY
+                        || packet.leash
+                    {
                         diff.push(format!("tick {tick}: unexpected attach {packet:?}"));
                     }
                     attached = true;
@@ -1575,6 +1588,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 yaw: player.yaw,
                 pitch: player.pitch,
                 adventure,
+                spectator: player.spectator,
                 local: false,
                 own_id: Some(1_000_000),
                 own_uuid: None,
@@ -1586,7 +1600,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     ClickAction::Swing => ours.push("swing".to_string()),
                     ClickAction::Attack { id, player: other } => {
                         ours.push(format!("use_entity ATTACK {id}"));
-                        player.attack(*other);
+                        player.attack(*other, world.inventory.held());
                     }
                     ClickAction::Dig {
                         status,

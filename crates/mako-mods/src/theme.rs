@@ -4,12 +4,14 @@ use std::path::Path;
 
 use base64::Engine as _;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::catalog::BUILTIN;
 use crate::config::{
     MAX_PEAKSTONE_PLACEMENTS, PEAKSTONE_PREFIX, number, parse_color, placement_to,
     valid_peakstone_id, write_atomically,
 };
+use crate::launcher_theme::{AssetKind, LauncherTheme, MAX_ASSETS};
 use crate::{CROSSHAIR_GRID, CrosshairPixels, MenuTheme, ModConfig, Placement, Wallpaper};
 
 pub const THEME_VERSION: u32 = 1;
@@ -17,11 +19,18 @@ pub const THEME_CODE_PREFIX: &str = "MAKO1.";
 pub const THEME_FILE_EXTENSION: &str = "makotheme";
 pub const MAX_CODE_CHARS: usize = 64 * 1024;
 pub const MAX_THEME_BYTES: u64 = 64 * 1024;
-pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_FILE_ENTRIES: usize = 64;
-const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ENTRY_BYTES: u64 = crate::launcher_theme::MAX_VIDEO_BYTES;
+const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 32;
+const MAX_AUTHOR_CHARS: usize = 32;
+const MAX_DESCRIPTION_CHARS: usize = 140;
+pub const MAX_TAGS: usize = 5;
+pub const THEME_TAGS: [&str; 8] = [
+    "anime", "romance", "cute", "dark", "minimal", "seasonal", "pvp", "nature",
+];
+const ASSET_DIR: &str = "assets/";
 const MAX_HUD_KEYS: usize = 512;
 const THEME_JSON: &str = "theme.json";
 
@@ -59,6 +68,14 @@ pub enum ThemeError {
     EntryTooLarge,
     #[error("the theme file has no {THEME_JSON}")]
     MissingJson,
+    #[error("a share code cannot carry files such as images, fonts or sounds")]
+    AssetsNotAllowed,
+    #[error("the theme file does not hold the file \"{0}\"")]
+    MissingAsset(String),
+    #[error("the file \"{0}\" is larger than allowed")]
+    AssetTooLarge(String),
+    #[error("the file \"{0}\" does not match its checksum")]
+    AssetHashMismatch(String),
     #[error("cannot read or write the theme: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -66,6 +83,10 @@ pub enum ThemeError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     pub name: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    pub launcher: Option<LauncherTheme>,
     pub menu_theme: Option<MenuTheme>,
     pub wallpaper: Option<Wallpaper>,
     pub accent: Option<u32>,
@@ -80,6 +101,39 @@ fn clean_name(text: &str) -> Option<String> {
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.chars().any(char::is_control);
     valid.then(|| name.to_string())
+}
+
+fn clean_text(text: &str, max_chars: usize) -> Option<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    let valid = text.chars().count() <= max_chars && !text.chars().any(char::is_control);
+    valid.then(|| Some(text.to_string()))
+}
+
+fn optional_text(
+    root: &Map<String, Value>,
+    key: &str,
+    max_chars: usize,
+    what: &'static str,
+) -> Result<Option<String>, ThemeError> {
+    section(root, key)
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|text| clean_text(text, max_chars))
+                .ok_or(ThemeError::Invalid(what))
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn section<'a>(root: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
@@ -128,6 +182,10 @@ impl Theme {
             .map(|(id, placement)| (format!("{PEAKSTONE_PREFIX}{id}"), placement));
         Self {
             name: clean_name(name).unwrap_or_else(|| Self::DEFAULT_NAME.to_string()),
+            author: None,
+            description: None,
+            tags: Vec::new(),
+            launcher: None,
             menu_theme: Some(config.menu_theme),
             wallpaper: Some(config.wallpaper),
             accent: Some(config.accent & 0xff_ffff),
@@ -166,10 +224,34 @@ impl Theme {
         }
     }
 
+    pub fn launcher(&self) -> Option<&LauncherTheme> {
+        self.launcher.as_ref()
+    }
+
+    pub fn asset_refs(&self) -> Vec<(AssetKind, &str)> {
+        self.launcher
+            .as_ref()
+            .map(LauncherTheme::asset_refs)
+            .unwrap_or_default()
+    }
+
     pub fn to_json(&self) -> String {
+        self.json_with_assets(&BTreeMap::new())
+    }
+
+    fn json_with_assets(&self, hashes: &BTreeMap<String, String>) -> String {
         let mut root = Map::new();
         root.insert("theme_version".into(), Value::from(THEME_VERSION));
         root.insert("name".into(), Value::from(self.name.as_str()));
+        if let Some(author) = &self.author {
+            root.insert("author".into(), Value::from(author.as_str()));
+        }
+        if let Some(description) = &self.description {
+            root.insert("description".into(), Value::from(description.as_str()));
+        }
+        if !self.tags.is_empty() {
+            root.insert("tags".into(), Value::from(self.tags.as_slice()));
+        }
         if let Some(theme) = self.menu_theme {
             root.insert("menu_theme".into(), Value::from(theme.name()));
         }
@@ -204,10 +286,32 @@ impl Theme {
                 .collect();
             root.insert("hud".into(), Value::Object(placed));
         }
+        if let Some(launcher) = &self.launcher {
+            root.insert("launcher".into(), launcher.to_value());
+        }
+        if !hashes.is_empty() {
+            let manifest: Map<String, Value> = hashes
+                .iter()
+                .map(|(name, hash)| (name.clone(), Value::from(hash.as_str())))
+                .collect();
+            root.insert("assets".into(), Value::Object(manifest));
+        }
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
 
     pub fn from_json(text: &str) -> Result<Self, ThemeError> {
+        let (theme, _) = Self::parse(text)?;
+        if theme
+            .launcher
+            .as_ref()
+            .is_some_and(LauncherTheme::has_assets)
+        {
+            return Err(ThemeError::AssetsNotAllowed);
+        }
+        Ok(theme)
+    }
+
+    fn parse(text: &str) -> Result<(Self, BTreeMap<String, String>), ThemeError> {
         if text.len() as u64 > MAX_THEME_BYTES {
             return Err(ThemeError::TooLarge);
         }
@@ -228,6 +332,41 @@ impl Theme {
             .and_then(Value::as_str)
             .and_then(clean_name)
             .ok_or(ThemeError::BadName)?;
+        let author = optional_text(root, "author", MAX_AUTHOR_CHARS, "author")?;
+        let description = optional_text(root, "description", MAX_DESCRIPTION_CHARS, "description")?;
+        let tags = section(root, "tags")
+            .map(|value| {
+                let list = value.as_array().ok_or(ThemeError::Invalid("tags"))?;
+                let mut tags: Vec<String> = Vec::new();
+                for tag in list.iter().filter_map(Value::as_str) {
+                    let known = THEME_TAGS.contains(&tag) && !tags.iter().any(|t| t == tag);
+                    if known && tags.len() < MAX_TAGS {
+                        tags.push(tag.to_string());
+                    }
+                }
+                Ok::<Vec<String>, ThemeError>(tags)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let launcher = section(root, "launcher")
+            .map(LauncherTheme::from_value)
+            .transpose()?;
+        let mut hashes = BTreeMap::new();
+        if let Some(launcher) = &launcher {
+            let manifest = section(root, "assets").and_then(Value::as_object);
+            for (_, name) in launcher.asset_refs() {
+                let hash = manifest
+                    .and_then(|manifest| manifest.get(name))
+                    .and_then(Value::as_str)
+                    .filter(|hash| {
+                        hash.len() == 64
+                            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    });
+                if let Some(hash) = hash {
+                    hashes.insert(name.to_string(), hash.to_string());
+                }
+            }
+        }
         let menu_theme = section(root, "menu_theme")
             .map(|value| {
                 let text = value.as_str();
@@ -296,18 +435,26 @@ impl Theme {
                 Ok(placed)
             })
             .transpose()?;
-        Ok(Self {
+        let theme = Self {
             name,
+            author,
+            description,
+            tags,
+            launcher,
             menu_theme,
             wallpaper,
             accent,
             panel_opacity,
             crosshair,
             hud,
-        })
+        };
+        Ok((theme, hashes))
     }
 
     pub fn to_code(&self) -> Result<String, ThemeError> {
+        if !self.asset_refs().is_empty() {
+            return Err(ThemeError::AssetsNotAllowed);
+        }
         let mut packed =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         packed.write_all(self.to_json().as_bytes())?;
@@ -342,23 +489,67 @@ impl Theme {
     }
 
     pub fn to_file_bytes(&self) -> Result<Vec<u8>, ThemeError> {
+        self.to_file_bytes_with_assets(&BTreeMap::new())
+    }
+
+    pub fn to_file_bytes_with_assets(
+        &self,
+        assets: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<u8>, ThemeError> {
+        let mut hashes = BTreeMap::new();
+        for (kind, name) in self.asset_refs() {
+            let bytes = assets
+                .get(name)
+                .ok_or_else(|| ThemeError::MissingAsset(name.to_string()))?;
+            if bytes.len() as u64 > kind.max_bytes() {
+                return Err(ThemeError::AssetTooLarge(name.to_string()));
+            }
+            hashes.insert(name.to_string(), sha256_hex(bytes));
+        }
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file(THEME_JSON, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(self.to_json().as_bytes())?;
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(THEME_JSON, options)?;
+        zip.write_all(self.json_with_assets(&hashes).as_bytes())?;
+        for name in hashes.keys() {
+            zip.start_file(format!("{ASSET_DIR}{name}"), options)?;
+            zip.write_all(&assets[name])?;
+        }
         Ok(zip.finish()?.into_inner())
     }
 
     pub fn from_file_bytes(bytes: &[u8]) -> Result<Self, ThemeError> {
-        if bytes.len() as u64 > MAX_FILE_BYTES {
+        ThemeBundle::from_bytes(bytes.to_vec()).map(|bundle| bundle.theme)
+    }
+
+    pub fn load_file(path: &Path) -> Result<Self, ThemeError> {
+        ThemeBundle::load_file(path).map(|bundle| bundle.theme)
+    }
+
+    pub fn save_file(&self, path: &Path) -> Result<(), ThemeError> {
+        write_atomically(path, &self.to_file_bytes()?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ThemeBundle {
+    theme: Theme,
+    archive: Vec<u8>,
+    hashes: BTreeMap<String, String>,
+}
+
+impl ThemeBundle {
+    pub fn from_bytes(archive: Vec<u8>) -> Result<Self, ThemeError> {
+        if archive.len() as u64 > MAX_FILE_BYTES {
             return Err(ThemeError::FileTooLarge);
         }
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-        if archive.len() > MAX_FILE_ENTRIES {
+        let mut zip = zip::ZipArchive::new(Cursor::new(archive.as_slice()))?;
+        if zip.len() > MAX_FILE_ENTRIES {
             return Err(ThemeError::TooManyEntries);
         }
         let mut total = 0u64;
-        for index in 0..archive.len() {
-            let size = archive.by_index_raw(index)?.size();
+        for index in 0..zip.len() {
+            let size = zip.by_index_raw(index)?.size();
             total = total.saturating_add(size);
             if size > MAX_ENTRY_BYTES || total > MAX_TOTAL_BYTES {
                 return Err(ThemeError::EntryTooLarge);
@@ -366,7 +557,7 @@ impl Theme {
         }
         let mut json = Vec::new();
         {
-            let entry = match archive.by_name(THEME_JSON) {
+            let entry = match zip.by_name(THEME_JSON) {
                 Ok(entry) => entry,
                 Err(zip::result::ZipError::FileNotFound) => return Err(ThemeError::MissingJson),
                 Err(error) => return Err(error.into()),
@@ -380,7 +571,32 @@ impl Theme {
             return Err(ThemeError::TooLarge);
         }
         let json = String::from_utf8(json).map_err(|_| ThemeError::BadCode)?;
-        Self::from_json(&json)
+        let (theme, hashes) = Theme::parse(&json)?;
+        let refs = theme.asset_refs();
+        if refs.len() > MAX_ASSETS {
+            return Err(ThemeError::Invalid("launcher"));
+        }
+        for (kind, name) in refs {
+            if !hashes.contains_key(name) {
+                return Err(ThemeError::Invalid("assets"));
+            }
+            let entry = match zip.by_name(&format!("{ASSET_DIR}{name}")) {
+                Ok(entry) => entry,
+                Err(zip::result::ZipError::FileNotFound) => {
+                    return Err(ThemeError::MissingAsset(name.to_string()));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if entry.size() > kind.max_bytes() {
+                return Err(ThemeError::AssetTooLarge(name.to_string()));
+            }
+        }
+        drop(zip);
+        Ok(Self {
+            theme,
+            archive,
+            hashes,
+        })
     }
 
     pub fn load_file(path: &Path) -> Result<Self, ThemeError> {
@@ -388,12 +604,48 @@ impl Theme {
         std::fs::File::open(path)?
             .take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)?;
-        Self::from_file_bytes(&bytes)
+        Self::from_bytes(bytes)
     }
 
-    pub fn save_file(&self, path: &Path) -> Result<(), ThemeError> {
-        write_atomically(path, &self.to_file_bytes()?)?;
-        Ok(())
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    pub fn into_theme(self) -> Theme {
+        self.theme
+    }
+
+    pub fn asset(&self, name: &str) -> Result<Vec<u8>, ThemeError> {
+        let kind = self
+            .theme
+            .asset_refs()
+            .into_iter()
+            .find_map(|(kind, referenced)| (referenced == name).then_some(kind))
+            .ok_or_else(|| ThemeError::MissingAsset(name.to_string()))?;
+        let expected = self
+            .hashes
+            .get(name)
+            .ok_or_else(|| ThemeError::MissingAsset(name.to_string()))?;
+        let mut zip = zip::ZipArchive::new(Cursor::new(self.archive.as_slice()))?;
+        let entry = match zip.by_name(&format!("{ASSET_DIR}{name}")) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => {
+                return Err(ThemeError::MissingAsset(name.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if entry.size() > kind.max_bytes() {
+            return Err(ThemeError::AssetTooLarge(name.to_string()));
+        }
+        let mut bytes = Vec::new();
+        entry.take(kind.max_bytes() + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > kind.max_bytes() {
+            return Err(ThemeError::AssetTooLarge(name.to_string()));
+        }
+        if sha256_hex(&bytes) != *expected {
+            return Err(ThemeError::AssetHashMismatch(name.to_string()));
+        }
+        Ok(bytes)
     }
 }
 
@@ -714,5 +966,370 @@ mod tests {
     fn a_bad_name_falls_back_when_exporting() {
         let theme = Theme::from_config(&ModConfig::default(), "  ");
         assert_eq!(theme.name, Theme::DEFAULT_NAME);
+    }
+
+    fn full_launcher() -> Value {
+        json!({
+            "palette": {
+                "bg": "#101018", "surface": "#1c1c28", "surface_hover": "#262636",
+                "text": "#f0f0ff", "text_dim": "#9090a8", "accent": "#e14a8f",
+                "accent_hover": "#f060a0", "accent_bright": "#ff80b8", "danger": "#ff4040"
+            },
+            "gradient": { "from": "#101018", "to": "#301030", "angle_deg": 135 },
+            "corner_radius": 12,
+            "panel_opacity": 0.75,
+            "blur": 16,
+            "background": { "kind": "image", "file": "bg.png" },
+            "fit": "contain",
+            "dim": 0.25,
+            "logo": "logo.png",
+            "art": { "file": "girl.png", "side": "left", "scale": 0.8, "opacity": 0.9 },
+            "font": "font.ttf",
+            "sounds": { "click": "click.ogg", "hover": "hover.wav", "launch": "launch.ogg" },
+            "particles": { "kind": "petals", "density": 80, "color": "#ffc0d8", "speed": 1.5 }
+        })
+    }
+
+    fn launcher_assets() -> BTreeMap<String, Vec<u8>> {
+        [
+            "bg.png",
+            "logo.png",
+            "girl.png",
+            "font.ttf",
+            "click.ogg",
+            "hover.wav",
+            "launch.ogg",
+        ]
+        .into_iter()
+        .map(|name| (name.to_string(), format!("data of {name}").into_bytes()))
+        .collect()
+    }
+
+    fn launcher_theme() -> Theme {
+        let (parsed, _) = Theme::parse(&with(json!({ "launcher": full_launcher() }))).unwrap();
+        Theme {
+            author: Some("Sakura Fan".into()),
+            description: Some("Pink and calm".into()),
+            ..parsed
+        }
+    }
+
+    #[test]
+    fn metadata_and_tags_default_and_round_trip() {
+        let plain = Theme::from_json(&with(json!({}))).unwrap();
+        assert!(plain.tags.is_empty());
+        assert_eq!(
+            (plain.author.as_deref(), plain.description.as_deref()),
+            (None, None)
+        );
+        assert!(!plain.to_json().contains("tags"));
+        let theme = Theme::from_json(&with(json!({
+            "author": "  Sakura Fan ", "description": "Pink", "tags": ["anime", "romance"]
+        })))
+        .unwrap();
+        assert_eq!(theme.author.as_deref(), Some("Sakura Fan"));
+        assert_eq!(theme.tags, vec!["anime".to_string(), "romance".to_string()]);
+        let read = Theme::from_code(&theme.to_code().unwrap()).unwrap();
+        assert_eq!(read, theme);
+        let empty = Theme::from_json(&with(json!({ "author": "  " }))).unwrap();
+        assert_eq!(empty.author, None);
+    }
+
+    #[test]
+    fn bad_metadata_is_refused() {
+        let bad = [
+            json!({ "author": "x".repeat(MAX_AUTHOR_CHARS + 1) }),
+            json!({ "author": "a\nb" }),
+            json!({ "author": 5 }),
+            json!({ "description": "x".repeat(MAX_DESCRIPTION_CHARS + 1) }),
+            json!({ "description": "a\u{0007}" }),
+            json!({ "tags": "anime" }),
+            json!({ "tags": { "a": 1 } }),
+        ];
+        for extra in bad {
+            assert!(Theme::from_json(&with(extra.clone())).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_section_round_trips_through_a_file() {
+        let theme = launcher_theme();
+        let assets = launcher_assets();
+        let bytes = theme.to_file_bytes_with_assets(&assets).unwrap();
+        let bundle = ThemeBundle::from_bytes(bytes).unwrap();
+        assert_eq!(bundle.theme(), &theme);
+        let launcher = bundle.theme().launcher().unwrap();
+        assert_eq!(launcher.palette.accent, Some(0xe14a8f));
+        assert_eq!(launcher.gradient.unwrap().angle_deg, 135.0);
+        assert_eq!(launcher.corner_radius, Some(12.0));
+        let art = launcher.art.as_ref().unwrap();
+        assert_eq!(
+            (art.file.as_str(), art.side),
+            ("girl.png", crate::ArtSide::Left)
+        );
+        assert_eq!(
+            launcher.particles.unwrap().kind,
+            crate::ParticleKind::Petals
+        );
+        assert_eq!(bundle.theme().asset_refs().len(), 7);
+        for (name, bytes) in &assets {
+            assert_eq!(&bundle.asset(name).unwrap(), bytes);
+        }
+        assert!(matches!(
+            bundle.asset("other.png"),
+            Err(ThemeError::MissingAsset(_))
+        ));
+        assert_eq!(Theme::from_file_bytes(&bundle.archive).unwrap(), theme);
+    }
+
+    #[test]
+    fn a_launcher_section_without_assets_works_in_a_code() {
+        let text = with(json!({ "launcher": {
+            "palette": { "accent": "#112233" },
+            "background": { "kind": "scene" },
+            "particles": { "kind": "snow" },
+            "blur": 0
+        }}));
+        let theme = Theme::from_json(&text).unwrap();
+        let read = Theme::from_code(&theme.to_code().unwrap()).unwrap();
+        assert_eq!(read, theme);
+        assert_eq!(read.launcher().unwrap().palette.accent, Some(0x112233));
+    }
+
+    #[test]
+    fn codes_refuse_asset_files() {
+        let theme = launcher_theme();
+        assert!(matches!(theme.to_code(), Err(ThemeError::AssetsNotAllowed)));
+        let text = with(json!({ "launcher": { "logo": "logo.png" } }));
+        assert!(matches!(
+            Theme::from_json(&text),
+            Err(ThemeError::AssetsNotAllowed)
+        ));
+        assert!(matches!(
+            Theme::from_code(&code_of(text.as_bytes())),
+            Err(ThemeError::AssetsNotAllowed)
+        ));
+    }
+
+    #[test]
+    fn invalid_launcher_values_are_refused() {
+        let bad = [
+            json!({ "launcher": 5 }),
+            json!({ "launcher": { "palette": { "bg": "#12345" } } }),
+            json!({ "launcher": { "palette": { "danger": "red" } } }),
+            json!({ "launcher": { "palette": { "text": "#112233ff" } } }),
+            json!({ "launcher": { "palette": [] } }),
+            json!({ "launcher": { "gradient": { "from": "#000000" } } }),
+            json!({ "launcher": { "gradient": { "from": "#000000", "to": "#111111", "angle_deg": 361 } } }),
+            json!({ "launcher": { "gradient": { "from": "#000000", "to": "#111111", "angle_deg": -1 } } }),
+            json!({ "launcher": { "corner_radius": 25 } }),
+            json!({ "launcher": { "corner_radius": -1 } }),
+            json!({ "launcher": { "panel_opacity": 1.1 } }),
+            json!({ "launcher": { "blur": 33 } }),
+            json!({ "launcher": { "blur": "lots" } }),
+            json!({ "launcher": { "dim": 2 } }),
+            json!({ "launcher": { "fit": "stretch" } }),
+            json!({ "launcher": { "background": { "kind": "gif" } } }),
+            json!({ "launcher": { "background": { "kind": "image" } } }),
+            json!({ "launcher": { "background": { "kind": "video", "file": "bg.png" } } }),
+            json!({ "launcher": { "background": { "kind": "image", "file": "bg.mp4" } } }),
+            json!({ "launcher": { "background": { "kind": "scene", "file": "bg.png" } } }),
+            json!({ "launcher": { "logo": "logo.jpg" } }),
+            json!({ "launcher": { "font": "font.woff" } }),
+            json!({ "launcher": { "art": {} } }),
+            json!({ "launcher": { "art": { "file": "../a.png" } } }),
+            json!({ "launcher": { "art": { "file": "a.jpg" } } }),
+            json!({ "launcher": { "art": { "file": "a.png", "side": "top" } } }),
+            json!({ "launcher": { "art": { "file": "a.png", "scale": 2 } } }),
+            json!({ "launcher": { "art": { "file": "a.png", "opacity": 1.5 } } }),
+            json!({ "launcher": { "sounds": { "click": "click.mp3" } } }),
+            json!({ "launcher": { "particles": {} } }),
+            json!({ "launcher": { "particles": { "kind": "fire" } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "density": 201 } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "density": -1 } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "density": 1.5 } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "speed": 0.05 } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "speed": 3.5 } } }),
+            json!({ "launcher": { "particles": { "kind": "snow", "color": "#12" } } }),
+        ];
+        for extra in bad {
+            assert!(Theme::from_json(&with(extra.clone())).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn launcher_boundary_values_are_accepted() {
+        let text = with(json!({ "launcher": {
+            "corner_radius": 24, "panel_opacity": 1, "blur": 32, "dim": 0,
+            "gradient": { "from": "#000000", "to": "#ffffff", "angle_deg": 360 },
+            "particles": { "kind": "stars", "density": 200, "speed": 3 }
+        }}));
+        assert!(Theme::from_json(&text).is_ok());
+        let low = with(json!({ "launcher": {
+            "corner_radius": 0, "panel_opacity": 0, "blur": 0, "dim": 1,
+            "particles": { "kind": "none", "density": 0, "speed": 0.1 }
+        }}));
+        assert!(Theme::from_json(&low).is_ok());
+    }
+
+    #[test]
+    fn asset_names_cannot_leave_the_bundle() {
+        for name in [
+            "../bg.png",
+            "..\\bg.png",
+            "a/bg.png",
+            "/etc/passwd.png",
+            "C:bg.png",
+            "bg..png",
+            ".hidden.png",
+            ".png",
+            "bg",
+            "bg.png ",
+            "b g.png",
+            "",
+        ] {
+            let text = with(json!({ "launcher": { "logo": name } }));
+            assert!(Theme::parse(&text).is_err(), "{name:?} was accepted");
+        }
+        let long = format!(
+            "{}.png",
+            "a".repeat(crate::launcher_theme::MAX_ASSET_NAME_CHARS)
+        );
+        assert!(Theme::parse(&with(json!({ "launcher": { "logo": long } }))).is_err());
+        assert!(Theme::parse(&with(json!({ "launcher": { "logo": "Logo-1_a.PNG" } }))).is_ok());
+    }
+
+    #[test]
+    fn a_bundle_needs_every_referenced_file() {
+        let theme = launcher_theme();
+        let mut assets = launcher_assets();
+        assets.remove("font.ttf");
+        assert!(matches!(
+            theme.to_file_bytes_with_assets(&assets),
+            Err(ThemeError::MissingAsset(name)) if name == "font.ttf"
+        ));
+        assert!(matches!(
+            theme.to_file_bytes(),
+            Err(ThemeError::MissingAsset(_))
+        ));
+        let manifest = launcher_hashes();
+        let json = theme.json_with_assets(&manifest);
+        let without_file = zip_of(&[(THEME_JSON, json.as_bytes())]);
+        assert!(matches!(
+            Theme::from_file_bytes(&without_file),
+            Err(ThemeError::MissingAsset(_))
+        ));
+        let no_manifest = zip_of(&[(THEME_JSON, theme.to_json().as_bytes())]);
+        assert!(matches!(
+            Theme::from_file_bytes(&no_manifest),
+            Err(ThemeError::Invalid("assets"))
+        ));
+    }
+
+    fn launcher_hashes() -> BTreeMap<String, String> {
+        launcher_assets()
+            .into_iter()
+            .map(|(name, bytes)| (name, sha256_hex(&bytes)))
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_file_fails_its_checksum() {
+        let theme = launcher_theme();
+        let json = theme.json_with_assets(&launcher_hashes());
+        let mut entries: Vec<(String, Vec<u8>)> = vec![(THEME_JSON.into(), json.into_bytes())];
+        for (name, bytes) in launcher_assets() {
+            let bytes = if name == "bg.png" {
+                b"tampered".to_vec()
+            } else {
+                bytes
+            };
+            entries.push((format!("assets/{name}"), bytes));
+        }
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        let bundle = ThemeBundle::from_bytes(zip_of(&refs)).unwrap();
+        assert!(matches!(
+            bundle.asset("bg.png"),
+            Err(ThemeError::AssetHashMismatch(_))
+        ));
+        assert!(bundle.asset("logo.png").is_ok());
+    }
+
+    #[test]
+    fn asset_size_limits_are_checked_per_kind() {
+        let theme = Theme::from_json(&with(json!({ "launcher": {
+            "sounds": { "click": "click.ogg" }
+        }})))
+        .unwrap_err();
+        assert!(matches!(theme, ThemeError::AssetsNotAllowed));
+        let (theme, _) = Theme::parse(&with(json!({ "launcher": {
+            "sounds": { "click": "click.ogg" }
+        }})))
+        .unwrap();
+        let big = BTreeMap::from([(
+            "click.ogg".to_string(),
+            vec![0u8; crate::launcher_theme::MAX_SOUND_BYTES as usize + 1],
+        )]);
+        assert!(matches!(
+            theme.to_file_bytes_with_assets(&big),
+            Err(ThemeError::AssetTooLarge(_))
+        ));
+        let hashes = BTreeMap::from([("click.ogg".to_string(), "0".repeat(64))]);
+        let json = theme.json_with_assets(&hashes);
+        let oversized = vec![0u8; crate::launcher_theme::MAX_SOUND_BYTES as usize + 1];
+        let file = zip_of(&[
+            (THEME_JSON, json.as_bytes()),
+            ("assets/click.ogg", &oversized),
+        ]);
+        assert!(matches!(
+            Theme::from_file_bytes(&file),
+            Err(ThemeError::AssetTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn a_video_background_may_be_larger_than_an_image() {
+        assert!(AssetKind::Video.max_bytes() > AssetKind::Image.max_bytes());
+        assert_eq!(AssetKind::Image.max_bytes(), 8 * 1024 * 1024);
+        assert_eq!(AssetKind::Video.max_bytes(), 32 * 1024 * 1024);
+        let (theme, _) = Theme::parse(&with(json!({ "launcher": {
+            "background": { "kind": "video", "file": "loop.mp4" }
+        }})))
+        .unwrap();
+        let assets = BTreeMap::from([("loop.mp4".to_string(), vec![7u8; 9 * 1024 * 1024])]);
+        let bytes = theme.to_file_bytes_with_assets(&assets).unwrap();
+        let bundle = ThemeBundle::from_bytes(bytes).unwrap();
+        assert_eq!(bundle.asset("loop.mp4").unwrap().len(), 9 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_version_1_theme_without_the_new_fields_parses_the_same() {
+        let theme =
+            Theme::from_json(&with(json!({ "accent": "#112233", "panel_opacity": 0.5 }))).unwrap();
+        assert_eq!(theme.launcher, None);
+        assert!(theme.launcher().is_none());
+        assert!(theme.tags.is_empty());
+        assert_eq!(theme.accent, Some(0x112233));
+        assert_eq!(theme.panel_opacity, Some(0.5));
+        let json: Value = serde_json::from_str(&theme.to_json()).unwrap();
+        for key in ["author", "description", "tags", "launcher", "assets"] {
+            assert!(json.get(key).is_none(), "{key} written for an old theme");
+        }
+        assert_eq!(json["theme_version"], 1);
+    }
+
+    #[test]
+    fn unknown_duplicate_and_extra_tags_are_ignored() {
+        let theme = Theme::from_json(&with(json!({
+            "tags": ["anime", "nope", 5, "anime", "cute", "dark", "minimal", "pvp", "nature"]
+        })))
+        .unwrap();
+        assert_eq!(theme.tags, ["anime", "cute", "dark", "minimal", "pvp"]);
+        let none = Theme::from_json(&with(json!({ "tags": ["x"] }))).unwrap();
+        assert!(none.tags.is_empty());
+        assert!(!none.to_json().contains("tags"));
     }
 }

@@ -785,7 +785,9 @@ public final class Oracle {
 				int slot = event.heldSlot;
 				server.submit(() -> {
 					ServerPlayerEntity player = serverPlayer(mc);
-					player.inventory.selectedSlot = slot;
+					if (slot >= 0) {
+						player.inventory.selectedSlot = slot;
+					}
 					player.networkHandler.sendPacket(new HeldItemChangeS2CPacket(slot));
 				});
 			}
@@ -883,9 +885,16 @@ public final class Oracle {
 			if (event.mount != null) {
 				server.submit(() -> {
 					ServerPlayerEntity player = serverPlayer(mc);
-					BoatEntity boat = new BoatEntity(player.world, player.x, player.y - 0.2, player.z);
+					double above = event.mountAbove != null ? event.mountAbove : -0.2;
+					BoatEntity boat = new BoatEntity(player.world, player.x, player.y + above, player.z);
 					player.world.spawnEntity(boat);
 					player.startRiding(boat);
+				});
+			}
+			if (event.selfSwing != null) {
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					player.networkHandler.sendPacket(new EntityAnimationS2CPacket(player, 0));
 				});
 			}
 			if (event.dismount != null) {

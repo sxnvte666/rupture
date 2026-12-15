@@ -4,6 +4,7 @@
 
 mod armour;
 mod dropped;
+mod projectiles;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -26,6 +27,8 @@ use crate::skins::cache_dir;
 
 pub use armour::armour_textures;
 use dropped::{DroppedItems, ITEM_ENTITY, ItemLook, MAIN_HAND, OFF_HAND, stack_of};
+use mako_physics_v774::CollisionWorld;
+use projectiles::{PROJECTILE_TEXTURES, Projectiles, thrown_item, thrown_matrix};
 
 pub const SKIN_RING_SLOTS: usize = 32;
 const CULL_HALF: f32 = 1.5;
@@ -34,6 +37,9 @@ const CULL_ABOVE: f32 = 3.0;
 const DISTANCE_MARGIN: f32 = 16.0;
 const MAX_LOADED_SKINS: usize = 256;
 const MAX_PARSED_SKINS: usize = 1024;
+/// Half the size of the box that culls a projectile: a trident's pole reaches
+/// 1.7 blocks behind its position.
+const PROJECTILE_CULL: f32 = 2.0;
 
 pub const ALEX_TEXTURE: &str = "assets/minecraft/textures/entity/player/slim/alex.png";
 
@@ -87,6 +93,22 @@ pub fn texture_plan() -> Vec<(u16, &'static str, [u32; 2])> {
             <= usize::from(SHEET_SLOTS)
     );
     plan
+}
+
+/// The first texture cell of the arrow and trident textures, right after
+/// the armour.
+pub fn projectile_start() -> u16 {
+    armour::armour_start() + armour::ARMOUR_CELLS
+}
+
+/// The jar paths of the arrow and trident textures and their cells.
+pub fn projectile_textures() -> impl Iterator<Item = (u16, &'static str)> {
+    let start = projectile_start();
+    debug_assert!(usize::from(start) + PROJECTILE_TEXTURES.len() <= usize::from(SHEET_SLOTS));
+    PROJECTILE_TEXTURES
+        .iter()
+        .enumerate()
+        .map(move |(i, path)| (start + i as u16, *path))
 }
 
 /// The texture cell of the held item's private atlas.
@@ -349,6 +371,7 @@ pub struct EntitiesV774Client {
     textures: EntityTextures,
     skins: SkinProperties,
     dropped: DroppedItems,
+    projectiles: Projectiles,
     quads: Vec<mako_render::v774::MobQuad>,
     armour_quads: Vec<mako_render::v774::MobQuad>,
     part_mats: PartMats,
@@ -378,6 +401,19 @@ pub struct EntityScene<'a> {
 impl EntitiesV774Client {
     pub fn clear(&mut self) {
         self.motions.clear();
+        self.projectiles.clear();
+    }
+
+    /// Flies the projectiles on the client between server updates, `dt`
+    /// seconds on. `local` is the local player's entity id and eye.
+    pub fn advance_projectiles(
+        &mut self,
+        dt: f32,
+        world: &World,
+        blocks: &impl CollisionWorld,
+        local: (i32, [f64; 3]),
+    ) {
+        self.projectiles.advance(dt, world, blocks, local);
     }
 
     pub fn event(&mut self, id: i32, event: MotionEvent) {
@@ -457,6 +493,8 @@ impl EntitiesV774Client {
         let world = scene.world;
         let camera = scene.camera;
         mesh.clear();
+        // Positions below are relative to the render origin (f64 maths).
+        mesh.set_origin(camera.render_origin());
         self.motions.track(&world.entities);
         self.motions.advance(scene.dt, &world.entities);
         if world.entities.is_empty() {
@@ -476,6 +514,37 @@ impl EntitiesV774Client {
             let Some(name) = world.entity_name(entity.id) else {
                 continue;
             };
+            if let Some((kind, pose)) = self.projectiles.sample(entity.id) {
+                let absolute = DVec3::from_array(pose.position);
+                let position = (absolute - origin).as_vec3();
+                if position.distance_squared(eye) > max_distance * max_distance
+                    || !frustum.intersects_aabb(
+                        position - Vec3::splat(PROJECTILE_CULL),
+                        position + Vec3::splat(PROJECTILE_CULL),
+                    )
+                {
+                    continue;
+                }
+                let brightness = Self::brightness(world, absolute.as_vec3());
+                if kind.is_item() {
+                    if let Some(item) = thrown_item(world, entity, name) {
+                        let matrix = thrown_matrix(position, eye);
+                        self.dropped.draw_sprite(item, matrix, brightness, mesh);
+                    }
+                } else {
+                    self.projectiles.draw_model(
+                        kind,
+                        name,
+                        entity,
+                        &pose,
+                        position,
+                        projectile_start(),
+                        brightness,
+                        mesh,
+                    );
+                }
+                continue;
+            }
             let is_item = name == ITEM_ENTITY;
             let model = mob_model(name);
             if model.is_none() && !is_item {
@@ -898,6 +967,83 @@ mod tests {
         );
         client.prepare_items(&world, [0.0, 64.0, 0.0], 64.0, &mut sprite_for);
         assert_eq!(client.drain_item_uploads().count(), 0, "baked only once");
+    }
+
+    struct OpenAir;
+
+    impl CollisionWorld for OpenAir {
+        fn block_physics(&self, _: i32, _: i32, _: i32) -> mako_physics_v774::BlockPhysics {
+            mako_physics_v774::BlockPhysics::AIR
+        }
+
+        fn block_boxes(&self, _: i32, _: i32, _: i32, _: &mut Vec<mako_physics_v774::Aabb>) {}
+
+        fn is_loaded(&self, _: i32, _: i32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn projectiles_fly_between_updates_and_draw_their_models() {
+        use mako_protocol::v774::configuration::{Registry, RegistryEntry};
+        use mako_protocol::v774::entities::LpVec3;
+
+        let entry = |id: &str| RegistryEntry {
+            id: id.into(),
+            data: None,
+        };
+        let mut world = World::new(mako_world_v774::Dimension::OVERWORLD);
+        world.registries = mako_world_v774::RegistryLookups::from_registries(
+            &[Registry {
+                id: "minecraft:entity_type".into(),
+                entries: vec![entry("minecraft:arrow"), entry("minecraft:trident")],
+            }],
+            &[],
+        )
+        .expect("valid registry");
+        let mut arrow = spawn(1, 10, 0, 4.0, 64.0, 0.0);
+        arrow.velocity = LpVec3([1.0, 0.0, 0.0]);
+        world.entities.spawn(&arrow);
+        world.entities.spawn(&spawn(2, 11, 1, 6.0, 64.0, 2.0));
+        let camera = Camera::new(Vec3::new(0.0, 64.0, 0.0), -std::f32::consts::FRAC_PI_2, 0.0);
+        let mut client = EntitiesV774Client::default();
+        let mut mesh = EntityMeshV774::default();
+        let local = (99, [0.0, 65.62, 0.0]);
+        client.advance_projectiles(0.0, &world, &OpenAir, local);
+        for _ in 0..4 {
+            client.advance_projectiles(0.05, &world, &OpenAir, local);
+        }
+        let (kind, pose) = client.projectiles.sample(1).expect("the arrow is tracked");
+        assert_eq!(kind, mako_physics_v774::ProjectileKind::Arrow);
+        assert!(pose.position[0] > 6.9, "it flew on: {:?}", pose.position);
+        assert!(pose.position[1] < 64.0, "and fell");
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &camera,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert_eq!(mesh.quad_count(), 6 + 5 * 6, "an arrow and a trident");
+        world.entities.remove(
+            &mako_protocol::v774::entities::clientbound::RemoveEntities {
+                entity_ids: vec![1],
+            },
+        );
+        client.advance_projectiles(0.05, &world, &OpenAir, local);
+        assert!(client.projectiles.sample(1).is_none());
+    }
+
+    #[test]
+    fn projectile_textures_sit_after_the_armour_inside_the_sheet() {
+        let cells: Vec<u16> = projectile_textures().map(|(cell, _)| cell).collect();
+        assert_eq!(cells.len(), 4);
+        assert_eq!(cells[0], armour::armour_start() + armour::ARMOUR_CELLS);
+        assert!(usize::from(*cells.last().unwrap()) < usize::from(SHEET_SLOTS));
     }
 
     #[test]

@@ -337,25 +337,30 @@ impl ItemIcons {
             font.draw(ui, x + 17.0 - font.width(text), y + 9.0, text, rgb(color));
         }
         if let Some(worn) = durability(stack.item, stack.damage) {
-            let filled = (13.0 - worn * 13.0).round().clamp(0.0, 13.0) as f32;
-            let health = (255.0 - worn * 255.0).round() as i32;
-            let dark = [
-                ((255 - health) / 4).clamp(0, 255) as f32 / 255.0,
-                0.25,
-                0.0,
-                1.0,
-            ];
-            let bar = [
-                (255 - health).clamp(0, 255) as f32 / 255.0,
-                health.clamp(0, 255) as f32 / 255.0,
-                0.0,
-                1.0,
-            ];
-            ui.rect(x + 2.0, y + 13.0, 13.0, 2.0, rgb(0), 0.0);
-            ui.rect(x + 2.0, y + 13.0, 12.0, 1.0, dark, 0.0);
-            ui.rect(x + 2.0, y + 13.0, filled, 1.0, bar, 0.0);
+            draw_durability_bar(ui, x, y, worn);
         }
     }
+}
+
+pub(crate) fn draw_durability_bar(ui: &mut Ui, x: f32, y: f32, worn: f64) {
+    let worn = worn.clamp(0.0, 1.0);
+    let filled = (13.0 - worn * 13.0).round().clamp(0.0, 13.0) as f32;
+    let health = (255.0 - worn * 255.0).round() as i32;
+    let dark = [
+        ((255 - health) / 4).clamp(0, 255) as f32 / 255.0,
+        0.25,
+        0.0,
+        1.0,
+    ];
+    let bar = [
+        (255 - health).clamp(0, 255) as f32 / 255.0,
+        health.clamp(0, 255) as f32 / 255.0,
+        0.0,
+        1.0,
+    ];
+    ui.rect(x + 2.0, y + 13.0, 13.0, 2.0, rgb(0), 0.0);
+    ui.rect(x + 2.0, y + 13.0, 12.0, 1.0, dark, 0.0);
+    ui.rect(x + 2.0, y + 13.0, filled, 1.0, bar, 0.0);
 }
 
 fn format_count(count: i32, buf: &mut [u8; 12]) -> &str {

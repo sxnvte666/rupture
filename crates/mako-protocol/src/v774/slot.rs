@@ -20,10 +20,8 @@ use crate::packet::Packet;
 pub const MAX_SLOT_DEPTH: usize = 8;
 pub const MAX_EFFECT_DEPTH: usize = 8;
 pub const MAX_COMPONENTS: usize = 256;
-pub const MAX_LIST_ITEMS: usize = 1024;
 pub const MAX_CONTAINER_SLOTS: usize = 256;
 pub const MAX_EQUIPMENT_SLOTS: usize = 16;
-pub const MAX_HOLDER_SET: usize = 4096;
 pub const MAX_PROFILE_PROPERTIES: usize = 64;
 
 pub(super) fn read_opt<T>(
@@ -62,6 +60,29 @@ pub(super) fn read_vec<T>(
     Ok(items)
 }
 
+/// Reads a list the protocol leaves unbounded: its length is limited only by
+/// the bytes left in the packet.
+pub(super) fn read_list<T>(
+    r: &mut &[u8],
+    mut f: impl FnMut(&mut &[u8]) -> Result<T>,
+) -> Result<Vec<T>> {
+    // Every element takes at least one byte.
+    let count = super::read_count(r, 1)?;
+    let mut items = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        items.push(f(r)?);
+    }
+    Ok(items)
+}
+
+pub(super) fn write_list<T>(
+    out: &mut Vec<u8>,
+    items: &[T],
+    f: impl FnMut(&T, &mut Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    write_vec(out, items, i32::MAX as usize, f)
+}
+
 pub(super) fn write_vec<T>(
     out: &mut Vec<u8>,
     items: &[T],
@@ -90,12 +111,11 @@ impl HolderSet {
         if count == 0 {
             return Ok(Self::Tag(read_string(r, MAX_STRING_CHARS)?));
         }
+        // The length is sent plus one. Each id takes at least one byte, so
+        // the rest of the packet bounds it.
         let len = (count - 1) as usize;
-        if len > MAX_HOLDER_SET {
-            return Err(Error::TooManyEntries {
-                len,
-                max: MAX_HOLDER_SET,
-            });
+        if len > r.len() {
+            return Err(Error::TooManyEntries { len, max: r.len() });
         }
         let mut ids = Vec::with_capacity(len.min(64));
         for _ in 0..len {
@@ -111,8 +131,8 @@ impl HolderSet {
                 write_string(out, name, MAX_STRING_CHARS)
             }
             Self::Ids(ids) => {
-                check_len(ids.len(), MAX_HOLDER_SET)?;
-                write_var_int(out, (ids.len() + 1) as i32);
+                let len = check_len(ids.len(), i32::MAX as usize - 1)?;
+                write_var_int(out, len + 1);
                 for &id in ids {
                     write_var_int(out, id);
                 }
@@ -408,7 +428,7 @@ impl ConsumeEffect {
     fn read(r: &mut &[u8]) -> Result<Self> {
         match read_var_int(r)? {
             0 => Ok(Self::ApplyEffects {
-                effects: read_vec(r, MAX_LIST_ITEMS, PotionEffect::read)?,
+                effects: read_list(r, PotionEffect::read)?,
                 probability: read_f32(r)?,
             }),
             1 => Ok(Self::RemoveEffects(HolderSet::read(r)?)),
@@ -429,7 +449,7 @@ impl ConsumeEffect {
                 probability,
             } => {
                 write_var_int(out, 0);
-                write_vec(out, effects, MAX_LIST_ITEMS, PotionEffect::write)?;
+                write_list(out, effects, PotionEffect::write)?;
                 write_f32(out, *probability);
                 Ok(())
             }
@@ -467,8 +487,8 @@ impl FireworkExplosion {
     fn read(r: &mut &[u8]) -> Result<Self> {
         Ok(Self {
             shape: read_var_int(r)?,
-            colors: read_vec(r, MAX_LIST_ITEMS, |s| read_i32(s))?,
-            fade_colors: read_vec(r, MAX_LIST_ITEMS, |s| read_i32(s))?,
+            colors: read_list(r, |s| read_i32(s))?,
+            fade_colors: read_list(r, |s| read_i32(s))?,
             has_trail: read_bool(r)?,
             has_twinkle: read_bool(r)?,
         })
@@ -476,11 +496,11 @@ impl FireworkExplosion {
 
     fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         write_var_int(out, self.shape);
-        write_vec(out, &self.colors, MAX_LIST_ITEMS, |&c, o| {
+        write_list(out, &self.colors, |&c, o| {
             write_i32(o, c);
             Ok(())
         })?;
-        write_vec(out, &self.fade_colors, MAX_LIST_ITEMS, |&c, o| {
+        write_list(out, &self.fade_colors, |&c, o| {
             write_i32(o, c);
             Ok(())
         })?;
@@ -513,7 +533,7 @@ impl TrimMaterialData {
     fn read(r: &mut &[u8]) -> Result<Self> {
         Ok(Self {
             asset_base: read_string(r, MAX_STRING_CHARS)?,
-            override_armor_assets: read_vec(r, MAX_LIST_ITEMS, |s| {
+            override_armor_assets: read_list(r, |s| {
                 Ok((
                     read_string(s, MAX_STRING_CHARS)?,
                     read_string(s, MAX_STRING_CHARS)?,
@@ -525,15 +545,10 @@ impl TrimMaterialData {
 
     fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         write_string(out, &self.asset_base, MAX_STRING_CHARS)?;
-        write_vec(
-            out,
-            &self.override_armor_assets,
-            MAX_LIST_ITEMS,
-            |(k, v), o| {
-                write_string(o, k, MAX_STRING_CHARS)?;
-                write_string(o, v, MAX_STRING_CHARS)
-            },
-        )?;
+        write_list(out, &self.override_armor_assets, |(k, v), o| {
+            write_string(o, k, MAX_STRING_CHARS)?;
+            write_string(o, v, MAX_STRING_CHARS)
+        })?;
         write_network_nbt(out, &self.description)
     }
 }
@@ -698,7 +713,7 @@ impl BlockPredicate {
     fn read_depth(r: &mut &[u8], depth: usize) -> Result<Self> {
         let blocks = read_opt(r, HolderSet::read)?;
         let properties = read_opt(r, |s| {
-            read_vec(s, MAX_LIST_ITEMS, |s| {
+            read_list(s, |s| {
                 let name = read_string(s, MAX_STRING_CHARS)?;
                 let value = if read_bool(s)? {
                     PropertyValue::Exact(read_string(s, MAX_STRING_CHARS)?)
@@ -724,7 +739,7 @@ impl BlockPredicate {
     fn write_depth(&self, out: &mut Vec<u8>, depth: usize) -> Result<()> {
         write_opt(out, self.blocks.as_ref(), HolderSet::write)?;
         write_opt(out, self.properties.as_ref(), |props, o| {
-            write_vec(o, props, MAX_LIST_ITEMS, |p, o| {
+            write_list(o, props, |p, o| {
                 write_string(o, &p.name, MAX_STRING_CHARS)?;
                 match &p.value {
                     PropertyValue::Exact(v) => {
@@ -1221,25 +1236,24 @@ impl DataComponent {
             })?)),
             9 => Ok(Self::ItemName(read_network_nbt(r)?)),
             10 => Ok(Self::ItemModel(read_string(r, MAX_STRING_CHARS)?)),
-            11 => Ok(Self::Lore(read_vec(r, MAX_LIST_ITEMS, read_network_nbt)?)),
+            11 => Ok(Self::Lore(read_list(r, read_network_nbt)?)),
             12 => Ok(Self::Rarity(read_var_int(r)?)),
             13 => Ok(Self::Enchantments(read_enchantments(r)?)),
-            14 => Ok(Self::CanPlaceOn(read_vec(r, MAX_LIST_ITEMS, |s| {
+            14 => Ok(Self::CanPlaceOn(read_list(r, |s| {
                 BlockPredicate::read_depth(s, depth)
             })?)),
-            15 => Ok(Self::CanBreak(read_vec(r, MAX_LIST_ITEMS, |s| {
+            15 => Ok(Self::CanBreak(read_list(r, |s| {
                 BlockPredicate::read_depth(s, depth)
             })?)),
-            16 => Ok(Self::AttributeModifiers(read_vec(
+            16 => Ok(Self::AttributeModifiers(read_list(
                 r,
-                MAX_LIST_ITEMS,
                 read_attribute_modifier,
             )?)),
             17 => Ok(Self::CustomModelData(Box::new(CustomModelData {
-                floats: read_vec(r, MAX_LIST_ITEMS, |s| read_f32(s))?,
-                flags: read_vec(r, MAX_LIST_ITEMS, |s| read_bool(s))?,
-                strings: read_vec(r, MAX_LIST_ITEMS, |s| read_string(s, MAX_STRING_CHARS))?,
-                colors: read_vec(r, MAX_LIST_ITEMS, |s| read_i32(s))?,
+                floats: read_list(r, |s| read_f32(s))?,
+                flags: read_list(r, |s| read_bool(s))?,
+                strings: read_list(r, |s| read_string(s, MAX_STRING_CHARS))?,
+                colors: read_list(r, |s| read_i32(s))?,
             }))),
             18 => Ok(Self::TooltipDisplay(TooltipDisplay {
                 hide_tooltip: read_bool(r)?,
@@ -1259,7 +1273,7 @@ impl DataComponent {
                 animation: read_var_int(r)?,
                 sound: SoundHolder::read(r)?,
                 makes_particles: read_bool(r)?,
-                effects: read_vec(r, MAX_LIST_ITEMS, ConsumeEffect::read)?,
+                effects: read_list(r, ConsumeEffect::read)?,
             }))),
             25 => Ok(Self::UseRemainder(Box::new(Slot::read_depth(r, depth)?))),
             26 => Ok(Self::UseCooldown(UseCooldown {
@@ -1285,11 +1299,7 @@ impl DataComponent {
             33 => Ok(Self::Repairable(HolderSet::read(r)?)),
             34 => Ok(Self::Glider),
             35 => Ok(Self::TooltipStyle(read_string(r, MAX_STRING_CHARS)?)),
-            36 => Ok(Self::DeathProtection(read_vec(
-                r,
-                MAX_LIST_ITEMS,
-                ConsumeEffect::read,
-            )?)),
+            36 => Ok(Self::DeathProtection(read_list(r, ConsumeEffect::read)?)),
             37 => Ok(Self::BlocksAttacks(Box::new(read_blocks_attacks(r)?))),
             38 => Ok(Self::PiercingWeapon(Box::new(PiercingWeapon {
                 deals_knockback: read_bool(r)?,
@@ -1318,41 +1328,31 @@ impl DataComponent {
             44 => Ok(Self::MapId(read_var_int(r)?)),
             45 => Ok(Self::MapDecorations(read_network_nbt(r)?)),
             46 => Ok(Self::MapPostProcessing(read_var_int(r)?)),
-            47 => Ok(Self::ChargedProjectiles(read_vec(
-                r,
-                MAX_LIST_ITEMS,
-                |s| Slot::read_depth(s, depth),
-            )?)),
-            48 => Ok(Self::BundleContents(read_vec(r, MAX_LIST_ITEMS, |s| {
+            47 => Ok(Self::ChargedProjectiles(read_list(r, |s| {
+                Slot::read_depth(s, depth)
+            })?)),
+            48 => Ok(Self::BundleContents(read_list(r, |s| {
                 Slot::read_depth(s, depth)
             })?)),
             49 => Ok(Self::PotionContents(Box::new(PotionContents {
                 potion_id: read_opt(r, |s| read_var_int(s))?,
                 custom_color: read_opt(r, |s| read_i32(s))?,
-                custom_effects: read_vec(r, MAX_LIST_ITEMS, PotionEffect::read)?,
+                custom_effects: read_list(r, PotionEffect::read)?,
                 custom_name: read_opt(r, |s| read_string(s, MAX_STRING_CHARS))?,
             }))),
             50 => Ok(Self::PotionDurationScale(read_f32(r)?)),
-            51 => Ok(Self::SuspiciousStewEffects(read_vec(
-                r,
-                MAX_LIST_ITEMS,
-                |s| {
-                    Ok(SuspiciousStewEffect {
-                        effect_id: read_var_int(s)?,
-                        duration: read_var_int(s)?,
-                    })
-                },
-            )?)),
-            52 => Ok(Self::WritableBookContent(read_vec(
-                r,
-                MAX_LIST_ITEMS,
-                |s| {
-                    Ok(FilterableString {
-                        raw: read_string(s, MAX_STRING_CHARS)?,
-                        filtered: read_opt(s, |s| read_string(s, MAX_STRING_CHARS))?,
-                    })
-                },
-            )?)),
+            51 => Ok(Self::SuspiciousStewEffects(read_list(r, |s| {
+                Ok(SuspiciousStewEffect {
+                    effect_id: read_var_int(s)?,
+                    duration: read_var_int(s)?,
+                })
+            })?)),
+            52 => Ok(Self::WritableBookContent(read_list(r, |s| {
+                Ok(FilterableString {
+                    raw: read_string(s, MAX_STRING_CHARS)?,
+                    filtered: read_opt(s, |s| read_string(s, MAX_STRING_CHARS))?,
+                })
+            })?)),
             53 => Ok(Self::WrittenBookContent(Box::new(WrittenBookContent {
                 title: FilterableString {
                     raw: read_string(r, MAX_STRING_CHARS)?,
@@ -1360,7 +1360,7 @@ impl DataComponent {
                 },
                 author: read_string(r, MAX_STRING_CHARS)?,
                 generation: read_var_int(r)?,
-                pages: read_vec(r, MAX_LIST_ITEMS, |s| {
+                pages: read_list(r, |s| {
                     Ok(FilterableNbt {
                         raw: read_network_nbt(s)?,
                         filtered: read_optional_network_nbt(s)?,
@@ -1404,11 +1404,11 @@ impl DataComponent {
             )?))),
             67 => Ok(Self::Fireworks(Box::new(Fireworks {
                 flight_duration: read_var_int(r)?,
-                explosions: read_vec(r, MAX_LIST_ITEMS, FireworkExplosion::read)?,
+                explosions: read_list(r, FireworkExplosion::read)?,
             }))),
             68 => Ok(Self::Profile(Box::new(ResolvableProfile::read(r)?))),
             69 => Ok(Self::NoteBlockSound(read_string(r, MAX_STRING_CHARS)?)),
-            70 => Ok(Self::BannerPatterns(read_vec(r, MAX_LIST_ITEMS, |s| {
+            70 => Ok(Self::BannerPatterns(read_list(r, |s| {
                 Ok(BannerPatternLayer {
                     pattern: RegistryHolder::read_with(s, |s| {
                         Ok(BannerPatternData {
@@ -1420,19 +1420,17 @@ impl DataComponent {
                 })
             })?)),
             71 => Ok(Self::BaseColor(read_var_int(r)?)),
-            72 => Ok(Self::PotDecorations(read_vec(r, MAX_LIST_ITEMS, |s| {
-                read_var_int(s)
-            })?)),
+            72 => Ok(Self::PotDecorations(read_list(r, |s| read_var_int(s))?)),
             73 => Ok(Self::Container(read_vec(r, MAX_CONTAINER_SLOTS, |s| {
                 Slot::read_depth(s, depth)
             })?)),
-            74 => Ok(Self::BlockState(read_vec(r, MAX_LIST_ITEMS, |s| {
+            74 => Ok(Self::BlockState(read_list(r, |s| {
                 Ok((
                     read_string(s, MAX_STRING_CHARS)?,
                     read_string(s, MAX_STRING_CHARS)?,
                 ))
             })?)),
-            75 => Ok(Self::Bees(read_vec(r, MAX_LIST_ITEMS, |s| {
+            75 => Ok(Self::Bees(read_list(r, |s| {
                 Ok(BeehiveOccupant {
                     entity_data: read_network_nbt(s)?,
                     ticks_in_hive: read_var_int(s)?,
@@ -1551,31 +1549,25 @@ impl DataComponent {
             | Self::TooltipStyle(s)
             | Self::ProvidesBannerPatterns(s)
             | Self::NoteBlockSound(s) => write_string(out, s, MAX_STRING_CHARS),
-            Self::Lore(lines) => {
-                write_vec(out, lines, MAX_LIST_ITEMS, |n, o| write_network_nbt(o, n))
-            }
+            Self::Lore(lines) => write_list(out, lines, |n, o| write_network_nbt(o, n)),
             Self::Enchantments(list) | Self::StoredEnchantments(list) => {
                 write_enchantments(out, list)
             }
             Self::CanPlaceOn(preds) | Self::CanBreak(preds) => {
-                write_vec(out, preds, MAX_LIST_ITEMS, |p, o| p.write_depth(o, depth))
+                write_list(out, preds, |p, o| p.write_depth(o, depth))
             }
-            Self::AttributeModifiers(mods) => {
-                write_vec(out, mods, MAX_LIST_ITEMS, write_attribute_modifier)
-            }
+            Self::AttributeModifiers(mods) => write_list(out, mods, write_attribute_modifier),
             Self::CustomModelData(m) => {
-                write_vec(out, &m.floats, MAX_LIST_ITEMS, |&v, o| {
+                write_list(out, &m.floats, |&v, o| {
                     write_f32(o, v);
                     Ok(())
                 })?;
-                write_vec(out, &m.flags, MAX_LIST_ITEMS, |&v, o| {
+                write_list(out, &m.flags, |&v, o| {
                     write_bool(o, v);
                     Ok(())
                 })?;
-                write_vec(out, &m.strings, MAX_LIST_ITEMS, |v, o| {
-                    write_string(o, v, MAX_STRING_CHARS)
-                })?;
-                write_vec(out, &m.colors, MAX_LIST_ITEMS, |&v, o| {
+                write_list(out, &m.strings, |v, o| write_string(o, v, MAX_STRING_CHARS))?;
+                write_list(out, &m.colors, |&v, o| {
                     write_i32(o, v);
                     Ok(())
                 })
@@ -1602,7 +1594,7 @@ impl DataComponent {
                 write_var_int(out, c.animation);
                 c.sound.write(out)?;
                 write_bool(out, c.makes_particles);
-                write_vec(out, &c.effects, MAX_LIST_ITEMS, ConsumeEffect::write)
+                write_list(out, &c.effects, ConsumeEffect::write)
             }
             Self::UseRemainder(slot) => slot.write_depth(out, depth),
             Self::UseCooldown(c) => {
@@ -1628,9 +1620,7 @@ impl DataComponent {
             }
             Self::Equippable(e) => write_equippable(e, out),
             Self::Repairable(set) => set.write(out),
-            Self::DeathProtection(effects) => {
-                write_vec(out, effects, MAX_LIST_ITEMS, ConsumeEffect::write)
-            }
+            Self::DeathProtection(effects) => write_list(out, effects, ConsumeEffect::write),
             Self::BlocksAttacks(b) => write_blocks_attacks(b, out),
             Self::PiercingWeapon(w) => {
                 write_bool(out, w.deals_knockback);
@@ -1668,7 +1658,7 @@ impl DataComponent {
                 let max = if matches!(self, Self::Container(_)) {
                     MAX_CONTAINER_SLOTS
                 } else {
-                    MAX_LIST_ITEMS
+                    i32::MAX as usize
                 };
                 write_vec(out, slots, max, |s, o| s.write_depth(o, depth))
             }
@@ -1681,17 +1671,17 @@ impl DataComponent {
                     write_i32(o, v);
                     Ok(())
                 })?;
-                write_vec(out, &p.custom_effects, MAX_LIST_ITEMS, PotionEffect::write)?;
+                write_list(out, &p.custom_effects, PotionEffect::write)?;
                 write_opt(out, p.custom_name.as_ref(), |v, o| {
                     write_string(o, v, MAX_STRING_CHARS)
                 })
             }
-            Self::SuspiciousStewEffects(list) => write_vec(out, list, MAX_LIST_ITEMS, |e, o| {
+            Self::SuspiciousStewEffects(list) => write_list(out, list, |e, o| {
                 write_var_int(o, e.effect_id);
                 write_var_int(o, e.duration);
                 Ok(())
             }),
-            Self::WritableBookContent(pages) => write_vec(out, pages, MAX_LIST_ITEMS, |p, o| {
+            Self::WritableBookContent(pages) => write_list(out, pages, |p, o| {
                 write_string(o, &p.raw, MAX_STRING_CHARS)?;
                 write_opt(o, p.filtered.as_ref(), |f, o| {
                     write_string(o, f, MAX_STRING_CHARS)
@@ -1704,7 +1694,7 @@ impl DataComponent {
                 })?;
                 write_string(out, &book.author, MAX_STRING_CHARS)?;
                 write_var_int(out, book.generation);
-                write_vec(out, &book.pages, MAX_LIST_ITEMS, |p, o| {
+                write_list(out, &book.pages, |p, o| {
                     write_network_nbt(o, &p.raw)?;
                     write_optional_network_nbt(o, p.filtered.as_ref())
                 })?;
@@ -1733,10 +1723,10 @@ impl DataComponent {
             Self::FireworkExplosion(e) => e.write(out),
             Self::Fireworks(f) => {
                 write_var_int(out, f.flight_duration);
-                write_vec(out, &f.explosions, MAX_LIST_ITEMS, FireworkExplosion::write)
+                write_list(out, &f.explosions, FireworkExplosion::write)
             }
             Self::Profile(p) => p.write(out),
-            Self::BannerPatterns(layers) => write_vec(out, layers, MAX_LIST_ITEMS, |l, o| {
+            Self::BannerPatterns(layers) => write_list(out, layers, |l, o| {
                 l.pattern.write_with(o, |d, o| {
                     write_string(o, &d.asset_id, MAX_STRING_CHARS)?;
                     write_string(o, &d.translation_key, MAX_STRING_CHARS)
@@ -1744,15 +1734,15 @@ impl DataComponent {
                 write_var_int(o, l.color);
                 Ok(())
             }),
-            Self::PotDecorations(ids) => write_vec(out, ids, MAX_LIST_ITEMS, |&v, o| {
+            Self::PotDecorations(ids) => write_list(out, ids, |&v, o| {
                 write_var_int(o, v);
                 Ok(())
             }),
-            Self::BlockState(props) => write_vec(out, props, MAX_LIST_ITEMS, |(k, v), o| {
+            Self::BlockState(props) => write_list(out, props, |(k, v), o| {
                 write_string(o, k, MAX_STRING_CHARS)?;
                 write_string(o, v, MAX_STRING_CHARS)
             }),
-            Self::Bees(bees) => write_vec(out, bees, MAX_LIST_ITEMS, |b, o| {
+            Self::Bees(bees) => write_list(out, bees, |b, o| {
                 write_network_nbt(o, &b.entity_data)?;
                 write_var_int(o, b.ticks_in_hive);
                 write_var_int(o, b.min_ticks_in_hive);
@@ -1765,13 +1755,11 @@ impl DataComponent {
 }
 
 fn read_enchantments(r: &mut &[u8]) -> Result<Vec<(i32, i32)>> {
-    read_vec(r, MAX_LIST_ITEMS, |s| {
-        Ok((read_var_int(s)?, read_var_int(s)?))
-    })
+    read_list(r, |s| Ok((read_var_int(s)?, read_var_int(s)?)))
 }
 
 fn write_enchantments(out: &mut Vec<u8>, items: &[(i32, i32)]) -> Result<()> {
-    write_vec(out, items, MAX_LIST_ITEMS, |&(id, level), o| {
+    write_list(out, items, |&(id, level), o| {
         write_var_int(o, id);
         write_var_int(o, level);
         Ok(())
@@ -1828,7 +1816,7 @@ fn write_attribute_modifier(m: &AttributeModifierEntry, out: &mut Vec<u8>) -> Re
 }
 
 fn read_tool(r: &mut &[u8]) -> Result<Tool> {
-    let rules = read_vec(r, MAX_LIST_ITEMS, |s| {
+    let rules = read_list(r, |s| {
         Ok(ToolRule {
             blocks: HolderSet::read(s)?,
             speed: read_opt(s, |s| read_f32(s))?,
@@ -1844,7 +1832,7 @@ fn read_tool(r: &mut &[u8]) -> Result<Tool> {
 }
 
 fn write_tool(t: &Tool, out: &mut Vec<u8>) -> Result<()> {
-    write_vec(out, &t.rules, MAX_LIST_ITEMS, |r, o| {
+    write_list(out, &t.rules, |r, o| {
         r.blocks.write(o)?;
         write_opt(o, r.speed.as_ref(), |&v, o| {
             write_f32(o, v);
@@ -1899,7 +1887,7 @@ fn read_blocks_attacks(r: &mut &[u8]) -> Result<BlocksAttacks> {
     Ok(BlocksAttacks {
         block_delay_seconds: read_f32(r)?,
         disable_cooldown_scale: read_f32(r)?,
-        damage_reductions: read_vec(r, MAX_LIST_ITEMS, |s| {
+        damage_reductions: read_list(r, |s| {
             Ok(DamageReduction {
                 horizontal_blocking_angle: read_f32(s)?,
                 kind: read_opt(s, HolderSet::read)?,
@@ -1921,7 +1909,7 @@ fn read_blocks_attacks(r: &mut &[u8]) -> Result<BlocksAttacks> {
 fn write_blocks_attacks(b: &BlocksAttacks, out: &mut Vec<u8>) -> Result<()> {
     write_f32(out, b.block_delay_seconds);
     write_f32(out, b.disable_cooldown_scale);
-    write_vec(out, &b.damage_reductions, MAX_LIST_ITEMS, |d, o| {
+    write_list(out, &b.damage_reductions, |d, o| {
         write_f32(o, d.horizontal_blocking_angle);
         write_opt(o, d.kind.as_ref(), HolderSet::write)?;
         write_f32(o, d.base);
@@ -2351,6 +2339,47 @@ mod tests {
             added: vec![DataComponent::Damage(12)],
             removed: vec![19],
         }
+    }
+
+    #[test]
+    fn long_item_lists_and_holder_sets_decode() {
+        let slot = Slot {
+            count: 1,
+            item_id: 1,
+            added: vec![DataComponent::Lore(
+                (0..2000).map(|i| text(&format!("line {i}"))).collect(),
+            )],
+            removed: Vec::new(),
+        };
+        let mut bytes = Vec::new();
+        slot.write(&mut bytes).unwrap();
+        assert_eq!(Slot::read(&mut bytes.as_slice()).unwrap(), slot);
+
+        let set = HolderSet::Ids((0..5000).collect());
+        let mut bytes = Vec::new();
+        set.write(&mut bytes).unwrap();
+        assert_eq!(HolderSet::read(&mut bytes.as_slice()).unwrap(), set);
+    }
+
+    #[test]
+    fn lying_item_list_lengths_fail_cleanly() {
+        let mut lore = Vec::new();
+        for v in [1, 1, 1, 0, 11, i32::MAX] {
+            write_var_int(&mut lore, v);
+        }
+        lore.extend_from_slice(&[0; 4]);
+        assert!(matches!(
+            Slot::read(&mut lore.as_slice()),
+            Err(Error::TooManyEntries { max: 4, .. })
+        ));
+
+        let mut set = Vec::new();
+        write_var_int(&mut set, i32::MAX);
+        set.extend_from_slice(&[0; 4]);
+        assert!(matches!(
+            HolderSet::read(&mut set.as_slice()),
+            Err(Error::TooManyEntries { max: 4, .. })
+        ));
     }
 
     #[test]

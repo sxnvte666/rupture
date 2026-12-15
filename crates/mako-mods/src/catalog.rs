@@ -294,10 +294,16 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.92)),
         settings: &[
-            toggle(
+            choice(
                 "durability",
-                "Show durability",
-                "Shows how many uses each piece has left.",
+                "Durability",
+                "Choose how each items durability is displayed.",
+                &["Remaining", "Remaining + Max", "Percentage", "Bar", "None"],
+            ),
+            toggle(
+                "durability_color",
+                "Durability color",
+                "Colors durability text by how much durability is left.",
                 true,
             ),
             toggle(
@@ -663,6 +669,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Smooth transition",
                 "Eases into the zoom instead of jumping.",
                 true,
+            ),
+            toggle(
+                "hide_hand",
+                "Hide hand",
+                "Hides your hand while you are zooming.",
+                false,
             ),
         ],
     },

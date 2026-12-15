@@ -45,6 +45,7 @@ import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.network.protocol.game.ServerboundPaddleBoatPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
@@ -236,8 +237,8 @@ public final class Oracle {
 					last.put("input", inputBits(sent.makoLastInput()));
 					initial.put("last_sent", last);
 					initial.put("entity_id", mc.player.getId());
-					if (mounted != null) {
-						initial.put("vehicle", vehicleState(mounted));
+					if (mc.player.getVehicle() != null) {
+						initial.put("vehicle", riddenState(mc.player.getVehicle()));
 					}
 					initial.put("effects", effectsState(mc.player));
 					initial.put("attributes", attributesState(mc.player, false));
@@ -281,8 +282,18 @@ public final class Oracle {
 					state.put("use_ticks", mc.player.getTicksUsingItem());
 					state.put("food", mc.player.getFoodData().getFoodLevel());
 				}
-				if (mounted != null) {
-					state.put("vehicle", vehicleState(mounted));
+				if (mc.player.getVehicle() != null) {
+					state.put("vehicle", riddenState(mc.player.getVehicle()));
+				}
+				if (mounted != null && mc.player.getVehicle() != mounted) {
+					state.put("left_vehicle", vehicleState(mounted));
+				}
+				if (scenario.recordTargets) {
+					List<Map<String, Object>> states = new ArrayList<>();
+					for (Entity target : targets) {
+						states.add(vehicleState(target));
+					}
+					state.put("targets", states);
 				}
 				if (!scenario.events.isEmpty()) {
 					ItemStack held = mc.player.getInventory().getSelectedItem();
@@ -645,6 +656,28 @@ public final class Oracle {
 					player.startRiding(boat);
 				});
 			}
+			if (event.serverMount != null) {
+				Scenario.Mount m = event.serverMount;
+				server.execute(() -> {
+					ServerPlayer player = serverPlayer(mc);
+					EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(m.name));
+					Entity entity = type.create(player.level(), EntitySpawnReason.COMMAND);
+					if (entity == null) {
+						throw new IllegalStateException("cannot create server mount " + m.name);
+					}
+					entity.setPos(m.x, m.y, m.z);
+					entity.setYRot(m.yaw);
+					entity.setXRot(0.0F);
+					configureMount(entity, m);
+					player.level().addFreshEntity(entity);
+					if (!player.startRiding(entity)) {
+						log("the server refused to seat the player on " + m.name);
+					}
+				});
+			}
+			if (Boolean.TRUE.equals(event.serverDismount)) {
+				server.execute(() -> serverPlayer(mc).stopRiding());
+			}
 			if (event.gamemode != null) {
 				GameType mode = GameType.byName(event.gamemode);
 				abilitiesTouched = true;
@@ -914,9 +947,24 @@ public final class Oracle {
 		entity.setYRot(m.yaw);
 		entity.setXRot(0.0F);
 		entity.setId(FIRST_ENTITY_ID + 50);
+		configureMount(entity, m);
 		mc.level.addEntity(entity);
 		mc.player.startRiding(entity);
 		mounted = entity;
+	}
+
+	private static void configureMount(Entity entity, Scenario.Mount m) {
+		if (m.saddled && entity instanceof Mob mob) {
+			mob.setItemSlot(EquipmentSlot.SADDLE, new ItemStack(item("minecraft:saddle"), 1));
+		}
+		if (m.tamed) {
+			// Horses moved packages across versions; reach setTamed by name instead.
+			try {
+				entity.getClass().getMethod("setTamed", boolean.class).invoke(entity, true);
+			} catch (ReflectiveOperationException e) {
+				throw new IllegalStateException(m.name + " cannot be tamed", e);
+			}
+		}
 	}
 
 	private void removeMount(Minecraft mc) {
@@ -939,12 +987,35 @@ public final class Oracle {
 		v.put("yaw", Integer.toHexString(Float.floatToRawIntBits(e.getYRot())));
 		v.put("pitch", Integer.toHexString(Float.floatToRawIntBits(e.getXRot())));
 		v.put("on_ground", e.onGround());
+		if (e instanceof LivingEntity living) {
+			v.put("movement_speed", bits(living.getAttributeValue(Attributes.MOVEMENT_SPEED)));
+			if (living.getAttribute(Attributes.JUMP_STRENGTH) != null) {
+				v.put("jump_strength", bits(living.getAttributeValue(Attributes.JUMP_STRENGTH)));
+			}
+			if (living.getAttribute(Attributes.STEP_HEIGHT) != null) {
+				v.put("step_height", bits(living.getAttributeValue(Attributes.STEP_HEIGHT)));
+			}
+			v.put("health", Integer.toHexString(Float.floatToRawIntBits(living.getHealth())));
+		}
+		return v;
+	}
+
+	/** The vehicle state with its id and type, for traces of a rider. */
+	private static Map<String, Object> riddenState(Entity e) {
+		Map<String, Object> v = vehicleState(e);
+		v.put("id", e.getId());
+		v.put("type", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
 		return v;
 	}
 
 	private boolean removeStrayClientEntities(Minecraft mc) {
 		boolean removed = false;
+		List<Entity> all = new ArrayList<>();
 		for (Entity entity : mc.level.entitiesForRendering()) {
+			all.add(entity);
+		}
+		// Removing a vehicle also drops its riders from the map, so iterate over a copy.
+		for (Entity entity : all) {
 			if (!(entity instanceof net.minecraft.world.entity.player.Player) && !targets.contains(entity)
 					&& entity != mounted) {
 				mc.level.removeEntity(entity.getId(), Entity.RemovalReason.DISCARDED);
@@ -1064,13 +1135,14 @@ public final class Oracle {
 			}
 		} else if (packet instanceof ServerboundMoveVehiclePacket) {
 			p.put("type", "steer");
-			if (scenario.wire) {
-				p.put("wire", packetWire(packet));
-			}
+			p.put("wire", packetWire(packet));
+		} else if (packet instanceof ServerboundPaddleBoatPacket) {
+			p.put("type", "paddle");
+			p.put("wire", packetWire(packet));
 		} else if (packet instanceof ServerboundSwingPacket) {
 			p.put("type", "swing");
 			p.put("hand", ((ServerboundSwingPacket) packet).getHand().name());
-		} else if (scenario.combat && packet.getClass().getName().contains(".Serverbound")) {
+		} else if ((scenario.combat || scenario.allPackets) && packet.getClass().getName().contains(".Serverbound")) {
 			p.put("type", "other");
 			p.put("class", packet.getClass().getSimpleName());
 		} else {

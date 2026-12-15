@@ -2,6 +2,7 @@ use std::io::Read;
 
 use super::configuration::whole_body;
 use super::nbt::{Nbt, read_optional_network_nbt, write_network_nbt};
+use super::{read_count, write_count};
 use crate::codec::{
     read_i16, read_i32, read_i64, read_u8, read_var_int, write_i16, write_i32, write_i64, write_u8,
     write_var_int,
@@ -16,9 +17,7 @@ pub const MAX_SECTIONS: usize = 4064 / 16;
 const MAX_HEIGHTMAPS: usize = 16;
 const MAX_HEIGHTMAP_LONGS: usize = 1024;
 const MAX_CHUNK_BYTES: usize = 2 * 1024 * 1024;
-const MAX_BIOME_CHUNKS: usize = 1024;
 const MAX_BIOME_DATA_BYTES: usize = 1 << 20;
-const MAX_BLOCK_ENTITIES: usize = 1 << 16;
 const MAX_LIGHT_MASK_LONGS: usize = 64;
 const MAX_LIGHT_ARRAYS: usize = MAX_SECTIONS + 2;
 const MAX_PALETTE: usize = 4096;
@@ -272,7 +271,7 @@ impl Packet for ChunkData {
         }
         write_var_int(out, self.data.len() as i32);
         out.extend_from_slice(&self.data);
-        write_var_int(out, self.block_entities.len() as i32);
+        write_count(out, self.block_entities.len())?;
         for e in &self.block_entities {
             write_u8(out, (e.x << 4) | (e.z & 15));
             write_i16(out, e.y);
@@ -301,19 +300,19 @@ impl Packet for ChunkData {
             let (data, rest) = s.split_at(len);
             *s = rest;
             let data = data.to_vec();
-            let n = count(s, MAX_BLOCK_ENTITIES)?;
-            let block_entities = (0..n)
-                .map(|_| {
-                    let packed = read_u8(s)?;
-                    Ok(BlockEntity {
-                        x: packed >> 4,
-                        z: packed & 15,
-                        y: read_i16(s)?,
-                        kind: read_var_int(s)?,
-                        data: read_optional_network_nbt(s)?,
-                    })
-                })
-                .collect::<Result<_>>()?;
+            // A block entity is at least its packed xz, y, type and an empty tag.
+            let n = read_count(s, 5)?;
+            let mut block_entities = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                let packed = read_u8(s)?;
+                block_entities.push(BlockEntity {
+                    x: packed >> 4,
+                    z: packed & 15,
+                    y: read_i16(s)?,
+                    kind: read_var_int(s)?,
+                    data: read_optional_network_nbt(s)?,
+                });
+            }
             Ok(Self {
                 x,
                 z,
@@ -365,13 +364,7 @@ impl Packet for ChunkBiomes {
     const ID: i32 = 0x0d;
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.chunks.len() > MAX_BIOME_CHUNKS {
-            return Err(Error::TooManyEntries {
-                len: self.chunks.len(),
-                max: MAX_BIOME_CHUNKS,
-            });
-        }
-        write_var_int(out, self.chunks.len() as i32);
+        write_count(out, self.chunks.len())?;
         for chunk in &self.chunks {
             write_i32(out, chunk.z);
             write_i32(out, chunk.x);
@@ -393,7 +386,8 @@ impl Packet for ChunkBiomes {
 
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         whole_body(r, |s| {
-            let n = count(s, MAX_BIOME_CHUNKS)?;
+            // A chunk is at least its two coordinates and a data length.
+            let n = read_count(s, 9)?;
             let mut chunks = Vec::with_capacity(n.min(256));
             for _ in 0..n {
                 let z = read_i32(s)?;
@@ -544,6 +538,31 @@ mod tests {
             ChunkData::decode(&bad),
             Err(Error::TooManyEntries { .. })
         ));
+        let mut crowded = chunk.clone();
+        crowded.block_entities = (0..100_000)
+            .map(|i| BlockEntity {
+                x: (i % 16) as u8,
+                z: (i / 16 % 16) as u8,
+                y: (i / 256) as i16,
+                kind: 7,
+                data: None,
+            })
+            .collect();
+        assert_eq!(
+            ChunkData::decode(&crowded.encode().unwrap()).unwrap(),
+            crowded
+        );
+        let mut lying = vec![0x2c];
+        write_i32(&mut lying, 0);
+        write_i32(&mut lying, 0);
+        write_var_int(&mut lying, 0);
+        write_var_int(&mut lying, 0);
+        write_var_int(&mut lying, i32::MAX);
+        lying.extend_from_slice(&[0; 10]);
+        assert!(matches!(
+            ChunkData::decode(&lying),
+            Err(Error::TooManyEntries { max: 2, .. })
+        ));
         let mut short_light = chunk.clone();
         short_light.light.sky = vec![vec![0; 10]];
         assert!(ChunkData::decode(&short_light.encode().unwrap()).is_err());
@@ -584,11 +603,21 @@ mod tests {
         assert_eq!(ChunkBiomes::decode(&bytes).unwrap(), packet);
 
         let mut too_many = vec![ChunkBiomes::ID as u8];
-        write_var_int(&mut too_many, (MAX_BIOME_CHUNKS + 1) as i32);
+        write_var_int(&mut too_many, i32::MAX);
         assert!(matches!(
             ChunkBiomes::decode(&too_many),
             Err(Error::TooManyEntries { .. })
         ));
+        let many = ChunkBiomes {
+            chunks: (0..2000)
+                .map(|x| ChunkBiomeData {
+                    x,
+                    z: 0,
+                    biomes: Vec::new(),
+                })
+                .collect(),
+        };
+        assert_eq!(ChunkBiomes::decode(&many.encode().unwrap()).unwrap(), many);
         let mut huge_data = vec![ChunkBiomes::ID as u8];
         write_var_int(&mut huge_data, 1);
         write_i32(&mut huge_data, 0);

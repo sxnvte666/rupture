@@ -1033,11 +1033,14 @@ impl ReadLoop {
                 if p.is_unload() {
                     self.emit(ServerEvent::ChunkUnloaded(pos))?;
                 } else {
-                    let column = Box::new(p.column(has_sky_light(self.dimension))?);
-                    if p.ground_up {
-                        self.emit(ServerEvent::ChunkLoaded(pos, column))?;
-                    } else {
-                        self.emit(ServerEvent::ChunkUpdated(pos, column))?;
+                    match p.column_or_empty(has_sky_light(self.dimension))? {
+                        Some(column) if p.ground_up => {
+                            self.emit(ServerEvent::ChunkLoaded(pos, Box::new(column)))?;
+                        }
+                        Some(column) => {
+                            self.emit(ServerEvent::ChunkUpdated(pos, Box::new(column)))?;
+                        }
+                        None => {}
                     }
                 }
             }
@@ -3055,7 +3058,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_chunk_ends_the_session_without_panic() {
+    fn a_chunk_without_its_data_loads_empty_and_keeps_the_session() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
             let mut s = ServerSide::accept(&listener);
@@ -3080,6 +3083,12 @@ mod tests {
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        match expect_event(&conn) {
+            ServerEvent::ChunkLoaded(_, column) => {
+                assert!(column.sections.iter().all(Option::is_none));
+            }
+            other => panic!("expected an empty column, got {other:?}"),
+        }
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

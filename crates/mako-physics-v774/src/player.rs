@@ -87,6 +87,18 @@ pub enum MovePacket {
     StatusOnly(MovePlayerStatusOnly),
 }
 
+/// An entity that pushes the player: its feet centre and its box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pusher {
+    pub x: f64,
+    pub z: f64,
+    pub bounds: Aabb,
+}
+
+// A float 0.05 widened to double: the recordings match it to the last bit.
+const PUSH_STRENGTH: f64 = 0.05f32 as f64;
+const PUSH_MIN_OFFSET: f64 = 0.01;
+
 pub fn movement_flags(on_ground: bool, horizontal_collision: bool) -> u8 {
     let mut flags = 0u8;
     if on_ground {
@@ -105,6 +117,14 @@ pub struct TickOutput {
     pub client_tick_end: ClientTickEnd,
     pub pose_changed: bool,
     pub fall_damage: f32,
+}
+
+/// What a rider sends in a tick: the keys when they change, then its look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RideOutput {
+    pub input_packet: Option<PlayerInput>,
+    pub look: MovePlayerRot,
+    pub client_tick_end: ClientTickEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -204,6 +224,36 @@ impl Player {
         self.sprinting = false;
     }
 
+    /// Entity pushing, fitted to the 1.21.11 recordings in
+    /// `crates/mako-difftest/traces/1.21.11-push`: after the move, every
+    /// overlapping entity adds `0.05 * offset / sqrt(d)` to the velocity, where
+    /// `d` is the larger of the x and z offsets and the factor is capped at
+    /// `1 / sqrt(d)` once `d` is above one block. Offsets under 0.01 push
+    /// nothing; the height plays no part beyond the boxes overlapping.
+    pub fn push_apart(&mut self, pushers: &[Pusher]) {
+        if pushers.is_empty() {
+            return;
+        }
+        let bounds = self.aabb();
+        for pusher in pushers {
+            if !bounds.intersects(&pusher.bounds) {
+                continue;
+            }
+            let mut dx = self.position[0] - pusher.x;
+            let mut dz = self.position[2] - pusher.z;
+            let largest = dx.abs().max(dz.abs());
+            if largest < PUSH_MIN_OFFSET {
+                continue;
+            }
+            let root = largest.sqrt();
+            dx /= root;
+            dz /= root;
+            let scale = (1.0 / root).min(1.0);
+            self.velocity[0] += dx * scale * PUSH_STRENGTH;
+            self.velocity[2] += dz * scale * PUSH_STRENGTH;
+        }
+    }
+
     pub fn aabb(&self) -> Aabb {
         self.pose
             .aabb_at(self.position[0], self.position[1], self.position[2])
@@ -274,13 +324,86 @@ impl Player {
         self.yaw = new_yaw;
         self.pitch = new_pitch;
         self.fall_distance = 0.0;
-        self.sent.position = self.position;
+        // The last sent position stays: the next move compares against it, so the tick after
+        // a teleport sends a position even when the player stood still (`server_boat_dismount`
+        // in the 1.21.11-ride traces, where the server pulls the player back every few ticks).
         self.sent.yaw = self.yaw;
         self.sent.pitch = self.pitch;
-        self.sent.ticks_since_position = 0;
+    }
+
+    /// A tick on a vehicle that already moved this tick. The rider sends its keys when they
+    /// change, still walks from zero motion as if on foot from where it sat (that sets its
+    /// motion and its ground and wall flags), sends its look with those flags, and then sits
+    /// at `seat`. A floating boat keeps its rider out of the water (`kept_dry`). The position
+    /// heartbeat waits until it gets off.
+    pub fn ride(
+        &mut self,
+        input: Input,
+        seat: [f64; 3],
+        kept_dry: bool,
+        world: &impl CollisionWorld,
+    ) -> RideOutput {
+        let wire_bits = input.to_wire_bits();
+        let input_packet = if self.sent.inputs != Some(wire_bits) {
+            self.sent.inputs = Some(wire_bits);
+            Some(PlayerInput { inputs: wire_bits })
+        } else {
+            None
+        };
+
+        self.velocity = [0.0; 3];
+        self.sprinting = false;
+        self.swimming = false;
+        self.fall_flying = false;
+        self.crouching = false;
+        self.pose = Pose::Standing;
+        self.scan_mediums(world);
+        if kept_dry {
+            self.in_water = false;
+        }
+        let (mut forward, mut strafe) = impulses(input);
+        if forward != 0.0 || strafe != 0.0 {
+            let length = sqrt_float(strafe * strafe + forward * forward);
+            forward = forward / length * 0.98;
+            strafe = strafe / length * 0.98;
+            if input.using_item {
+                forward *= self.use_effects.speed_multiplier;
+                strafe *= self.use_effects.speed_multiplier;
+            }
+            (forward, strafe) = square_movement(forward, strafe);
+        }
+        self.step_travel(input, forward, strafe, world);
+        self.position = seat;
+        self.fall_distance = 0.0;
+
+        let look = MovePlayerRot {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            flags: movement_flags(self.on_ground, self.horizontal_collision),
+        };
+        self.sent.yaw = self.yaw;
+        self.sent.pitch = self.pitch;
+        self.sent.on_ground = self.on_ground;
+        self.sent.horizontal_collision = self.horizontal_collision;
+        RideOutput {
+            input_packet,
+            look,
+            client_tick_end: ClientTickEnd,
+        }
     }
 
     pub fn tick(&mut self, input: Input, world: &impl CollisionWorld) -> TickOutput {
+        self.tick_pushed(input, world, &[])
+    }
+
+    /// One tick with `pushers`, the entities that push the player apart when
+    /// their boxes overlap after the move (players, mobs, boats, minecarts).
+    pub fn tick_pushed(
+        &mut self,
+        input: Input,
+        world: &impl CollisionWorld,
+        pushers: &[Pusher],
+    ) -> TickOutput {
         let chunk_x = floor_double(self.position[0]) >> 4;
         let chunk_z = floor_double(self.position[2]) >> 4;
         let wire_bits = input.to_wire_bits();
@@ -375,6 +498,7 @@ impl Player {
         let pre_fall_y = self.position[1];
         let mut fall_damage = 0.0f32;
         let collided_block = self.step_travel(input, forward, strafe, world);
+        self.push_apart(pushers);
 
         // Vanilla `checkFallDamage`: on the ground the distance always resets.
         if self.on_ground {

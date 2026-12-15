@@ -20,7 +20,7 @@ use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
 use mako_render::v774::{MesherV774, ModelSetV774, TintKind, tint_rgb};
-use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
+use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings, WeatherView};
 use mako_world::SectionPos;
 use mako_world_v774::{
     BlockRegistry, BlockState, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
@@ -34,7 +34,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game_options::{GameOptions, Particles, SmoothLighting};
 use crate::keybinds::{Action, Bind};
-use crate::limiter::FrameLimiter;
+use crate::limiter::{FrameLimiter, WindowActivity, lower_cap, vanilla_inactivity_cap};
 use crate::net::{Target, parse_uuid};
 use crate::v774_chat::{ChatFormat, ChatOverlay, chat_formats};
 use crate::v774_containers::{ContainerPacket, ContainerScreen, ContainerTextures, PlayerView};
@@ -49,7 +49,9 @@ use crate::v774_hud::{
     AttackIndicator, Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SlotIcon, SpriteSheet,
     draw_inventory, inventory_slot_at, item_icon, menu_icons, slot_icon,
 };
+use crate::v774_hud_mods::{self, ModHud, ModInput};
 use crate::v774_icons::ItemIcons;
+use crate::v774_item_name;
 use crate::v774_join;
 use crate::v774_overlay;
 use crate::v774_particles::{self, BlockParticles, Texture};
@@ -58,6 +60,7 @@ use crate::v774_player::{LocalPlayer, Outgoing, pick_targets};
 use crate::v774_server_hud::{ServerHud, TabList, TabSource, TagScene};
 use crate::v774_settings::{self, ModernBind, Setting};
 use crate::v774_sounds::Sounds;
+use crate::v774_weather::Weather;
 use crate::v774_worlds::{WorldAction, WorldScreen};
 
 mod dirty;
@@ -77,6 +80,7 @@ const FAST_FLY_FACTOR: f32 = 4.0;
 const MESH_BUDGET: Duration = Duration::from_millis(4);
 const MAX_EVENTS_PER_FRAME: usize = 512;
 const MAX_PITCH_DEGREES: f32 = 89.0;
+const TICKS_PER_SECOND: f64 = 20.0;
 const DEFAULT_RENDER_DISTANCE: u32 = 8;
 const GAME_MODE_CREATIVE: i8 = 1;
 const PARTICLE_TICK: f32 = 0.05;
@@ -105,6 +109,7 @@ struct Assets {
     language: std::collections::HashMap<String, String>,
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
     particle_sheet: mako_assets::Image,
+    weather_textures: Option<(mako_assets::Image, mako_assets::Image)>,
     label_font: Option<mako_assets::Image>,
 }
 
@@ -170,8 +175,11 @@ struct Game {
     effects: Effects,
     particles: BlockParticles,
     particle_clock: f32,
+    weather: Weather,
     server_hud: ServerHud,
     ui_style: crate::ui_style::UiStyle,
+    /// Mako's HUD mods (keystrokes, CPS, FPS, coordinates).
+    mod_hud: ModHud,
     tag_style: mako_render::LabelStyle,
     /// The view distance the server sent; the renderer draws the smaller of
     /// it and the Render Distance option.
@@ -180,6 +188,10 @@ struct Game {
     sent_information: Option<v774_settings::ClientInformation>,
     terrain: TerrainSettings,
     limiter: FrameLimiter,
+    /// Focus, occlusion and minimized state for "Reduce FPS when".
+    window_activity: WindowActivity,
+    /// The last key, click, scroll or mouse movement: AFK starts from here.
+    last_input: Instant,
     /// The locale the menus and chat translations were loaded for.
     loaded_locale: String,
 }
@@ -209,6 +221,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
     ));
     let ui_style = mods.ui;
     let tag_style = mods.nametag.map(|tag| tag.style).unwrap_or_default();
+    let mod_hud = ModHud::new(mods, Instant::now());
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut assets = assets;
@@ -270,13 +283,17 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         effects: Effects::new(particle_seed()),
         particles: BlockParticles::new(particle_seed()),
         particle_clock: 0.0,
+        weather: Weather::default(),
         server_hud: ServerHud::default(),
         ui_style,
+        mod_hud,
         tag_style,
         server_distance: DEFAULT_RENDER_DISTANCE,
         sent_information,
         terrain,
         limiter: FrameLimiter::default(),
+        window_activity: WindowActivity::default(),
+        last_input: Instant::now(),
         loaded_locale: locale,
     };
     game.chat
@@ -338,7 +355,7 @@ fn load_assets() -> Result<Assets> {
         .version(VERSION_ID)
         .with_context(|| format!("Minecraft {VERSION_ID} is not installed"))?;
     let atlas = jar
-        .block_atlas()
+        .block_atlas_with_entities()
         .context("cannot build the block texture atlas")?;
     let models = ModelSetV774::build(&registry, &mut |path| jar.read(path).ok());
     log::info!(
@@ -356,6 +373,14 @@ fn load_assets() -> Result<Assets> {
             entity_textures.push((slot, tex_size, image.rgba));
         } else {
             log::warn!("missing entity texture {path}");
+        }
+    }
+    for (slot, path) in entities::projectile_textures() {
+        let [w, h] = mako_render::v774::PROJECTILE_TEX_SIZE;
+        if let Some(image) = jar.entity_texture(path, w, h) {
+            entity_textures.push((slot, [w, h], image.rgba));
+        } else {
+            log::warn!("missing projectile texture {path}");
         }
     }
     for (slot, path) in entities::armour_textures() {
@@ -381,6 +406,13 @@ fn load_assets() -> Result<Assets> {
         }
     };
     let particle_sheet = jar.particle_sprite_sheet(&v774_effects::sheet_cells());
+    let weather_textures = match jar.weather_textures() {
+        Ok(textures) => Some(textures),
+        Err(error) => {
+            log::warn!("cannot read the rain and snow textures, weather is not drawn: {error}");
+            None
+        }
+    };
     let icons = ItemIcons::new(move |path| jar.read(path).ok());
     Ok(Assets {
         physics: BlockPhysicsTable::new(&registry),
@@ -395,6 +427,7 @@ fn load_assets() -> Result<Assets> {
         language,
         entity_textures,
         particle_sheet,
+        weather_textures,
         label_font,
     })
 }
@@ -570,6 +603,11 @@ impl Game {
         if !renderer.set_particle_sheet(&self.assets.particle_sheet) {
             log::warn!("the particle sheet was rejected, effect particles are hidden");
         }
+        if let Some((rain, snow)) = &self.assets.weather_textures
+            && !renderer.set_weather_textures(rain, snow)
+        {
+            log::warn!("the rain and snow textures were rejected, weather is not drawn");
+        }
         for (slot, tex_size, rgba) in &self.assets.entity_textures {
             if !renderer.write_entity_v774_texture(*slot, *tex_size, rgba) {
                 log::warn!("entity texture cell {slot} rejected");
@@ -607,6 +645,7 @@ impl Game {
             // Vanilla lets go of every key when a screen opens: an item in use
             // is released on the next tick.
             self.local.release_use();
+            self.mod_hud.release();
         }
         let Some(gfx) = &self.gfx else {
             return;
@@ -767,7 +806,10 @@ impl Game {
             match net.rx.try_recv() {
                 Ok(NetMessage::Event(event)) => self.apply(*event),
                 Ok(NetMessage::Dimension(dimension)) => self.reset_world(dimension),
-                Ok(NetMessage::Registries(lookups)) => self.world.registries = *lookups,
+                Ok(NetMessage::Registries(lookups)) => {
+                    self.world.registries = *lookups;
+                    self.weather.forget_biomes();
+                }
                 Ok(NetMessage::ChatTypes(formats)) => self.chat.set_chat_formats(formats),
                 Ok(NetMessage::Closed(reason)) => {
                     if self.singleplayer {
@@ -798,7 +840,10 @@ impl Game {
         self.world.reset(dimension);
         self.entities.clear();
         self.dirty.clear();
+        self.weather.clear();
         if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_rain_columns(&[], 0);
+            gfx.renderer.set_bolts(&[]);
             gfx.renderer.world_mut().clear();
         }
     }
@@ -899,10 +944,21 @@ impl Game {
                     );
                 }
             }
+            PlayEvent::PluginMessage(message) => {
+                for reply in self.mod_hud.plugin_message(&message.channel, &message.data) {
+                    self.send(&reply, "plugin message");
+                }
+                self.restyle();
+            }
+            PlayEvent::Reconfigured => {
+                self.mod_hud.leave_server();
+                self.restyle();
+            }
             PlayEvent::Respawn(respawn) => {
                 self.dirty.clear();
                 self.particles.clear();
                 self.effects.clear();
+                self.weather.clear();
                 let entity_id = self.local.entity_id();
                 let hardcore = self.local.hardcore();
                 self.local
@@ -960,7 +1016,16 @@ impl Game {
             PlayEvent::ActionBar(bar) => self.chat.set_action_bar(&bar.text, Instant::now()),
             PlayEvent::CommandCompletions(completions) => self.chat.completions(&completions),
             PlayEvent::ChatSuggestions(suggestions) => self.chat.chat_suggestions(&suggestions),
-            PlayEvent::SpawnEntity(spawn) => self.world.entities.spawn(&spawn),
+            PlayEvent::GameEvent(event) => {
+                self.weather.on_game_event(event.reason, event.value);
+            }
+            PlayEvent::SpawnEntity(spawn) => {
+                if Weather::is_lightning(self.world.entity_kind_name(spawn.kind)) {
+                    self.weather.strike(spawn.position.map(|v| v as f32));
+                    self.sounds.thunder(spawn.position);
+                }
+                self.world.entities.spawn(&spawn);
+            }
             PlayEvent::RemoveEntities(remove) => {
                 self.world.entities.remove(&remove);
             }
@@ -988,6 +1053,7 @@ impl Game {
             PlayEvent::Passengers(p) => {
                 self.world.entities.set_passengers(&p);
             }
+            PlayEvent::VehicleMove(p) => self.local.vehicle_moved(&p, &mut self.outgoing),
             PlayEvent::Attributes(p) => {
                 self.world.entities.update_attributes(&p);
             }
@@ -1251,7 +1317,11 @@ impl Game {
         };
         let collider =
             WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
+        self.local.gather_pushers(&self.world, &self.player.name);
         self.local.advance(dt, input, &collider, &mut self.outgoing);
+        if let Some((id, position, yaw)) = self.local.controlled_vehicle() {
+            self.world.entities.place(id, position, yaw);
+        }
         let broken =
             v774_particles::broken_blocks(&self.outgoing, self.local.dig_progress().is_some());
         let sender = self.net.as_ref().map(|net| net.sender.clone());
@@ -1316,6 +1386,7 @@ impl Game {
             .set_listener(eye, 180.0 - self.camera.yaw.to_degrees());
         self.mesh_dirty();
         self.day.advance(dt);
+        self.weather.advance(dt);
         self.debug.frames.advance(dt);
         self.hand.advance(dt);
         let hand_visible = self.in_world_view() && !self.hud_hidden;
@@ -1333,8 +1404,18 @@ impl Game {
                 flat: self.flat_world,
                 ..SkyState::default()
             });
+            Self::update_weather(
+                gfx,
+                &mut self.weather,
+                &self.world,
+                &self.assets,
+                &self.options,
+                [eye.x as f32, eye.y as f32, eye.z as f32],
+                dt,
+            );
             let batch = gfx.renderer.particle_batch_mut();
             batch.clear();
+            batch.origin = self.camera.render_origin();
             let partial = f64::from(self.particle_clock / PARTICLE_TICK);
             self.effects.fill(batch, partial);
             self.particles.fill(batch, partial);
@@ -1394,6 +1475,11 @@ impl Game {
             }
             let size = gfx.window.inner_size();
             let aspect = size.width as f32 / (size.height.max(1) as f32);
+            let blocks = WorldCollider::new(&self.world, &self.assets.registry)
+                .with_table(&self.assets.physics);
+            let local = (self.local.entity_id(), self.local.eye().to_array());
+            self.entities
+                .advance_projectiles(dt, &self.world, &blocks, local);
             let scene = entities::EntityScene {
                 world: &self.world,
                 camera: &self.camera,
@@ -1522,6 +1608,12 @@ impl Game {
                     &mut resolve,
                 )
             });
+            let held = self.world.inventory.held_item();
+            let (lookups, items, lang) =
+                (&self.world.registries, &self.assets.items, self.chat.lang());
+            self.hud.set_held(held, || {
+                v774_item_name::display_name(held, lookups, items, lang)
+            });
             self.hud.advance(dt, &input);
             self.death.advance(dt);
             let (width, height) = gfx.renderer.size();
@@ -1539,6 +1631,42 @@ impl Game {
             }
             if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
+                let ping = if self.singleplayer || !self.mod_hud.wants_ping() {
+                    None
+                } else {
+                    self.player
+                        .session
+                        .as_ref()
+                        .and_then(|session| parse_uuid(&session.uuid))
+                        .and_then(|uuid| self.world.players.get(uuid))
+                        .map(|info| info.latency)
+                };
+                let [x, y, z] = self.local.position();
+                let (flat, rise) = self.local.tick_motion();
+                let (attack, use_item) = self.mod_hud.held();
+                let mod_input = ModInput {
+                    fps: self.debug.frames.fps(),
+                    ping,
+                    server: (!self.singleplayer).then_some(self.target_name.as_str()),
+                    keys: self.controls.hud_keys(attack, use_item),
+                    position: (!self.freecam).then_some((x, y, z)),
+                    yaw: self.local.yaw(),
+                    sprint: v774_hud_mods::sprint_state(
+                        self.controls.sprint_toggled(),
+                        self.local.sprinting(),
+                        self.local.crouching(),
+                    ),
+                    sneak_toggled: self.controls.sneak_toggled(),
+                    speed: Some((
+                        (flat * TICKS_PER_SECOND) as f32,
+                        (rise * TICKS_PER_SECOND) as f32,
+                    )),
+                    saturation: Some(self.local.vitals().saturation),
+                };
+                if debug_snapshot.is_none() {
+                    self.mod_hud.update_potions(self.local.status_effects());
+                    self.mod_hud.draw(ui, &mod_input, now);
+                }
                 let lang = self.chat.lang();
                 let hud = &mut self.server_hud;
                 hud.bosses.sync(ui, &self.world.ui, lang, now);
@@ -1654,6 +1782,61 @@ impl Game {
 
     /// Runs the particles at 20 ticks a second and, while a block is being
     /// mined, adds a speck on the face under the crosshair each tick.
+    /// Hands the weather to the renderer: the levels (sky, fog, clouds), new
+    /// bolts, and the rain and snow columns around the camera.
+    fn update_weather(
+        gfx: &mut Gfx,
+        weather: &mut Weather,
+        world: &World,
+        assets: &Assets,
+        options: &GameOptions,
+        eye: [f32; 3],
+        dt: f32,
+    ) {
+        let mut view = weather.state().view();
+        let follows = Weather::sky_follows(world, eye);
+        if !follows {
+            view = WeatherView::default();
+        } else if options.modern.on(Setting::HideLightningFlashes) {
+            view.flash = 0.0;
+        }
+        gfx.renderer.set_cloud_weather(view.rain, view.thunder);
+        gfx.renderer.set_weather(view);
+        if weather.take_bolts_dirty() {
+            gfx.renderer.set_bolts(weather.state().bolts());
+        }
+        let radius = options.modern.int(Setting::WeatherRadius).clamp(3, 10);
+        let raining = follows && view.rain > 0.0;
+        if weather.refresh(
+            world,
+            &assets.registry,
+            &assets.physics,
+            eye,
+            radius,
+            raining,
+            dt,
+        ) {
+            gfx.renderer.set_rain_columns(weather.columns(), radius);
+        }
+    }
+
+    /// One game tick of rain around the player: the splashes and the sound.
+    fn tick_rain(&mut self) {
+        let rain = self.weather.state().view().rain;
+        if rain <= 0.0 || !self.in_world_view() {
+            return;
+        }
+        let eye = self.camera.eye();
+        let feet = [eye.x, eye.y - EYE_HEIGHT, eye.z];
+        let effects = &mut self.effects;
+        self.weather
+            .splashes(feet, rain, self.terrain.fancy, |at| effects.rain_drop(at));
+        if let Some(sound) = self.weather.rain_sound(feet, rain) {
+            self.sounds
+                .play_weather(sound.event, sound.at, sound.volume, sound.pitch);
+        }
+    }
+
     fn tick_particles(&mut self, dt: f32, hit: Option<BlockHit>) {
         self.particle_clock += dt;
         let mut ticks = 0;
@@ -1666,6 +1849,9 @@ impl Game {
             .dig_progress()
             .filter(|_| self.in_world_view())
             .and_then(|(pos, _)| hit.filter(|hit| hit.pos == [pos.x, pos.y, pos.z]));
+        for _ in 0..ticks {
+            self.tick_rain();
+        }
         let collider =
             WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         let light = |x, y, z| {
@@ -1782,6 +1968,13 @@ impl Game {
             Err(error) => format!("Failed to save screenshot: {error:#}"),
         };
         self.chat.local_message(&line, now);
+    }
+
+    /// The server HUD styles follow the mods the server allows.
+    fn restyle(&mut self) {
+        let mods = &self.mod_hud.mods;
+        self.ui_style = mods.ui;
+        self.tag_style = mods.nametag.map(|tag| tag.style).unwrap_or_default();
     }
 
     fn send<P: Packet>(&self, packet: &P, what: &str) {
@@ -1946,6 +2139,15 @@ impl Game {
         if action == Action::PlayerList {
             self.server_hud.tab_held = pressed;
         }
+        match action {
+            Action::Attack => self
+                .mod_hud
+                .attack(pressed && !self.freecam, Instant::now()),
+            Action::Use => self
+                .mod_hud
+                .use_item(pressed && !self.freecam, Instant::now()),
+            _ => {}
+        }
         if !pressed {
             if action == Action::Attack && !self.freecam {
                 self.local.release_attack(&mut self.outgoing);
@@ -2079,6 +2281,16 @@ impl ApplicationHandler for Game {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.window_activity.event(&event);
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+        ) {
+            self.last_input = Instant::now();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -2310,6 +2522,9 @@ impl ApplicationHandler for Game {
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if matches!(event, DeviceEvent::MouseMotion { .. }) && self.grabbed {
+            self.last_input = Instant::now();
+        }
         if let DeviceEvent::MouseMotion { delta } = event
             && self.grabbed
             && !self.pause.is_open()
@@ -2327,10 +2542,22 @@ impl ApplicationHandler for Game {
         let Some(gfx) = &self.gfx else {
             return;
         };
-        // The player's Max Framerate, paced like the 1.8.9 path.
+        // The player's Max Framerate, paced like the 1.8.9 path, lowered by
+        // the vanilla "Reduce FPS when" option.
+        let now = Instant::now();
+        if self.window_activity.minimized_check_due(now) {
+            self.window_activity
+                .set_minimized(gfx.window.is_minimized());
+        }
+        let afk_mode = self.options.modern.int(Setting::InactivityFpsLimit) == 1;
+        let cap = vanilla_inactivity_cap(
+            afk_mode,
+            self.window_activity.state().hidden,
+            now.saturating_duration_since(self.last_input),
+        );
         match self
             .limiter
-            .wait_until(Instant::now(), self.options.fps_limit())
+            .wait_until(now, lower_cap(self.options.fps_limit(), cap))
         {
             Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
             None => {

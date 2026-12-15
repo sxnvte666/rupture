@@ -106,3 +106,57 @@ The founder wants Mako to grow into an ecosystem like Steam, not only a launcher
 
 - Theme format in `crates/mako-mods/src/theme.rs`: `theme_version` 1, share code `MAKO1.` plus base64url of deflated JSON, and a `.makotheme` zip with `theme.json`. It covers menu theme, wallpaper, accent, panel opacity, crosshair pixels and HUD layout. Assets by hash come in a later change.
 - In-game Themes page: Copy code, Paste code, Export file, Folder and Apply for files in the `themes` folder next to the mod settings.
+
+## Launcher section and metadata (2026-12-14)
+
+The file format stays at `theme_version` 1. Every new field is optional and old clients ignore fields they do not know, so a client from before this change still reads the new themes and simply shows no launcher look. A change that an old client would misread (a changed meaning of an existing field) would need version 2.
+
+### Metadata
+
+| Field | Meaning |
+| --- | --- |
+| `author` | Optional, at most 32 characters, no control characters. |
+| `description` | Optional, at most 140 characters, no control characters. |
+| `tags` | Optional list of at most 5 tags from a fixed set: `anime`, `romance`, `cute`, `dark`, `minimal`, `seasonal`, `pvp`, `nature`. Unknown tags and duplicates are ignored, not errors. Peakstone uses tags to decide what is promoted. |
+
+### `launcher` section
+
+Pure data, no code. Every field is optional; a missing field keeps the Mako default.
+
+| Field | Values |
+| --- | --- |
+| `palette` | `bg`, `surface`, `surface_hover`, `text`, `text_dim`, `accent`, `accent_hover`, `accent_bright`, `danger`, each `#rrggbb` |
+| `gradient` | `from`, `to` (`#rrggbb`), `angle_deg` 0 to 360 |
+| `corner_radius` | 0 to 24 px |
+| `panel_opacity` | 0 to 1 |
+| `blur` | 0 to 32 |
+| `background` | `kind`: `scene`, `image`, `video` or `color`; `file` is required for `image` and `video` and not allowed for the others |
+| `fit` | `cover` or `contain` |
+| `dim` | 0 to 1 |
+| `logo` | bundle asset, `png` |
+| `art` | foreground picture over the Play page, e.g. a character: `file` (bundle asset, `png` or `webp`, transparent), `side` `left` or `right` (default `right`), `scale` 0.2 to 1.5 (default 1, relative to the page height), `opacity` 0 to 1 (default 1) |
+| `font` | bundle asset, `ttf` or `otf` |
+| `sounds` | `click`, `hover`, `launch`: bundle assets, `ogg` or `wav` |
+| `particles` | `kind`: `none`, `petals`, `snow`, `stars`, `lilies` or `bubbles`; `density` 0 to 200 (whole number); `color` `#rrggbb`; `speed` 0.1 to 3 |
+
+Any value out of range, of the wrong type, or any unknown enum word refuses the whole theme with the field named.
+
+### Assets in the bundle
+
+- A bundle stores each file as `assets/<name>`. The top-level `assets` object in `theme.json` maps each used name to its SHA-256 (lowercase hex). The bundle writer fills it.
+- A name is at most 64 characters of `A-Z a-z 0-9 . - _`, with no path separator, no `..`, no leading dot, and an allowed extension for its use. Images: `png`, `jpg`, `jpeg`, `webp`. Video: `mp4`, `webm`.
+- Size limits are constants in `mako-mods`: image and logo 8 MB, video 32 MB, font 4 MB, sound 2 MB. Sizes are read from the zip directory and checked before any bytes are read or decoded. The whole `.makotheme` file may be up to 40 MB (it was 8 MB before video) and 64 MB unpacked, with at most 64 entries.
+- The hash is checked when the launcher reads an asset (`ThemeBundle::asset`), so a changed file is refused.
+- `MAKO1.` share codes carry no assets. Exporting a theme with assets as a code, or importing a code that names assets, is refused.
+- API for the launcher: `ThemeBundle::load_file` or `from_bytes`, `ThemeBundle::theme().launcher()` for the data, `ThemeBundle::asset(name)` for checked bytes. `Theme::to_file_bytes_with_assets` writes a bundle.
+
+### Founder decision (2026-12-14)
+
+- No age-gated category. All themes must be TikTok-safe: no nudity and no sexual content. Romance and kissing are fine.
+- Romance-tagged themes are listed but not featured on Peakstone's front page.
+- Theme art must be the author's own or licensed. Peakstone review checks this like it does for mods.
+
+### Launcher pictures
+
+- `launcher.makotheme` in the launcher config folder (or the file named by `MAKO_LAUNCHER_THEME`) is read once at start. The background image (`kind: image`) and the `art` layer are decoded on a worker thread, scaled down (background at most 3840x2160, art at most 2048 px), and handed to the window as finished images: nothing touches the disk while it draws. With a background picture the Play page's reef scene is replaced by it. `kind: video` is stored and checked but not yet played (later step).
+- Art prompts for authors: `docs/themes/ai-art-prompts.md`. Rule for all theme art: TikTok-level, characters clearly adult, no nudity, no sexual or suggestive content, no sexualised minors or youthful-looking characters in suggestive framing. Romance and kissing are fine.

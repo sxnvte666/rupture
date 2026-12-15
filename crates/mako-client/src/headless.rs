@@ -156,6 +156,7 @@ fn route_tick(
         yaw: player.yaw,
         pitch: player.pitch,
         adventure: false,
+        spectator: false,
         local: false,
         own_id: own,
         own_uuid: net.as_ref().and_then(|net| net.uuid()),
@@ -187,7 +188,7 @@ fn route_tick(
                 if let Some(net) = net {
                     net.send_attack(id)?;
                 }
-                sim.player.attack(other);
+                sim.player.attack(other, world.inventory.held());
             }
             ClickAction::Dig {
                 status,

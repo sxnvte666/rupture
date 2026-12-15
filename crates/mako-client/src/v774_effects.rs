@@ -5,7 +5,8 @@
 //! 1.21.11 particle textures.
 
 use mako_particles::spawn::{
-    BLOCK_DUST, BUBBLE, CLOUD, CRIT, CRIT_MAGIC, EXPLOSION_NORMAL, FLAME, HEART, SMOKE, SMOKE_LARGE,
+    BLOCK_DUST, BUBBLE, CLOUD, CRIT, CRIT_MAGIC, DROPLET, EXPLOSION_NORMAL, FLAME, HEART, SMOKE,
+    SMOKE_LARGE,
 };
 use mako_particles::{Behaviour, Particle, ParticleSystem, Rng, Setting, Sprite, make};
 use mako_protocol::v774::metadata::ParticleData;
@@ -44,6 +45,13 @@ const SWEEP_FRAMES: i32 = 8;
 const EXPLOSION_FRAMES: i32 = 16;
 const SWEEP_LIFETIME: i32 = 4;
 const DAMAGE_LIFETIME: i32 = 20;
+/// The four rain splash frames; the shared particle system picks one of the
+/// cells 19 to 22 for a droplet.
+const SPLASH_CELL: usize = 19;
+const SPLASH_FRAMES: usize = 4;
+/// A rain splash lives this long at most: it hops and is gone before it can
+/// fall through the ground it came from (this system has no blocks).
+const SPLASH_LIFETIME: i32 = 6;
 
 const NEAR_SQUARED: f64 = 32.0 * 32.0;
 const FAR_SQUARED: f64 = 512.0 * 512.0;
@@ -65,6 +73,9 @@ pub fn sheet_cells() -> Vec<(usize, String)> {
     }
     for frame in 0..EXPLOSION_FRAMES as usize {
         cells.push((EXPLOSION_CELL + frame, format!("explosion_{frame}")));
+    }
+    for frame in 0..SPLASH_FRAMES {
+        cells.push((SPLASH_CELL + frame, format!("splash_{frame}")));
     }
     for (cell, name) in [
         (BUBBLE_CELL, "bubble"),
@@ -234,7 +245,10 @@ impl Effects {
             return;
         }
         let always = packet.always_show;
-        if packet.count == 0 {
+        // The count is a plain Int. Zero means one particle that uses the
+        // offset as its velocity; a negative count gets the same treatment
+        // instead of nothing, and a huge one is capped below.
+        if packet.count <= 0 {
             let vel = [0, 1, 2].map(|axis| f64::from(packet.offset[axis] * packet.speed));
             if always || self.system.allowed() {
                 self.spawn(kind, at, vel, sprite);
@@ -242,7 +256,7 @@ impl Effects {
             return;
         }
         let speed = f64::from(packet.speed);
-        let count = packet.count.clamp(0, MAX_PER_PACKET) as usize;
+        let count = packet.count.min(MAX_PER_PACKET) as usize;
         for _ in 0..count {
             if !always && !self.system.allowed() {
                 continue;
@@ -256,6 +270,17 @@ impl Effects {
                 rng.gaussian() * speed,
             ];
             self.spawn(kind, pos, vel, sprite);
+        }
+    }
+
+    /// A raindrop splashing on the ground at `at`.
+    pub fn rain_drop(&mut self, at: [f64; 3]) {
+        if !self.system.allowed() {
+            return;
+        }
+        if let Some(mut particle) = make(DROPLET, at, [0.0; 3], None, &mut self.system.rng) {
+            particle.max_age = particle.max_age.min(SPLASH_LIFETIME);
+            self.system.push(particle);
         }
     }
 
@@ -438,6 +463,18 @@ mod tests {
         let mut effects = Effects::new(1);
         effects.on_packet(&packet(ID_SMOKE, 100_000, [0.0; 3]), [0.0; 3], no_block);
         assert_eq!(effects.system.len(), MAX_PER_PACKET as usize);
+        let mut effects = Effects::new(1);
+        effects.on_packet(&packet(ID_SMOKE, i32::MAX, [0.0; 3]), [0.0; 3], no_block);
+        assert_eq!(effects.system.len(), MAX_PER_PACKET as usize);
+    }
+
+    #[test]
+    fn a_negative_count_spawns_one_particle_like_zero() {
+        let mut effects = Effects::new(1);
+        for count in [-1, -50, i32::MIN] {
+            effects.on_packet(&packet(ID_CRIT, count, [0.0; 3]), [0.0; 3], no_block);
+        }
+        assert_eq!(effects.system.len(), 3);
     }
 
     #[test]
@@ -575,6 +612,7 @@ mod tests {
             SWEEP_CELL + 7,
             EXPLOSION_CELL + 15,
             GENERIC_CELL + 7,
+            SPLASH_CELL + SPLASH_FRAMES - 1,
         ] {
             assert!(cells.iter().any(|(c, _)| *c == cell), "{cell}");
         }
