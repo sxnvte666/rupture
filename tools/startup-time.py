@@ -33,7 +33,7 @@ LAST_STAGE = "first frame drawn"
 def run_once(exe, env, extra_args, timeout):
     started = time.monotonic()
     proc = subprocess.Popen(
-        [exe, "--no-crash-reports", *extra_args],
+        [exe, *extra_args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

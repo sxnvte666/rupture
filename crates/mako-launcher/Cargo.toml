@@ -8,33 +8,38 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+arboard.workspace = true
+base64.workspace = true
+dirs = "7"
 mako-assets.workspace = true
 mako-auth.workspace = true
 mako-import.workspace = true
 mako-launcher-core.workspace = true
 mako-peakstone.workspace = true
 mako-sysmem.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tauri = "2.12.5"
-tauri-plugin-single-instance = "2.5.5"
-tokio = { version = "1", features = ["time"] }
-
-# Ends the launcher window's web process while the game runs (window::MainWindow::close); WebKitGTK otherwise keeps
-# it after the window closes. Same crate and version as Tauri's own; 2.34 is older than Ubuntu 22.04's WebKitGTK.
-[target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = { version = "2.0.2", features = ["v2_34"] }
-
-[build-dependencies]
-tauri-build = "2.7.4"
-
-[dev-dependencies]
-tauri = { version = "2.12.5", features = ["test"] }
+png.workspace = true
+rfd = "0.18"
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "software-renderer-path",
+    "accessibility",
+] }
 
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
 dev = ["mako-launcher-core/dev"]
 
-[lints]
-workspace = true
+[build-dependencies]
+slint-build = "1.19.1"
+
+# Same as the workspace lints, but `deny` instead of `forbid` for unsafe code:
+# the code slint-build generates allows it locally.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

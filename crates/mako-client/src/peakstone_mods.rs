@@ -1031,7 +1031,7 @@ pub enum Done {
 pub fn spawn(folders: Folders, install: Option<String>) -> Receiver<Done> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let http = Http::new(concat!("MakoClient/", env!("MAKO_RELEASE_VERSION")));
+        let http = Http::new(concat!("MakoClient/", env!("CARGO_PKG_VERSION")));
         let done = match install {
             Some(id) => Done::Installed(http.and_then(|h| {
                 mods::install(&folders, &h, &id, GAME_VERSION).map_err(|e| e.to_string())

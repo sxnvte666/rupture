@@ -1,0 +1,154 @@
+// Everything the Rust side sets and every action the UI can ask for. Rust owns the values; the UI only reads them.
+
+export struct Choice {
+    value: string,
+    label: string,
+}
+
+export struct VersionRow {
+    id: string,
+    name: string,
+    summary: string,
+    available: bool,
+    installed: bool,
+}
+
+export struct AccountRow {
+    uuid: string,
+    name: string,
+    active: bool,
+}
+
+export struct ModRow {
+    id: string,
+    name: string,
+    summary: string,
+    author: string,
+    tags: string,
+    state: string,
+    // install, update, remove or none
+    action: string,
+    local: bool,
+    icon: image,
+    has-icon: bool,
+    initial: string,
+}
+
+export struct ImportRow {
+    id: string,
+    label: string,
+    detail: string,
+    supported: bool,
+}
+
+export global Backend {
+    // Shell
+    in property <string> launcher-version;
+    in property <string> badge;
+    in property <string> notice;
+    in property <bool> notice-error;
+    callback dismiss-notice();
+    callback quit();
+
+    // Play
+    in property <string> version-id;
+    in property <string> version-name;
+    in property <[VersionRow]> versions;
+    in property <bool> running;
+    in property <bool> can-play;
+    in property <string> play-hint;
+    in property <int> progress: -1;
+    in property <string> files-detail;
+    in property <bool> files-running;
+    in property <bool> files-failed;
+    in property <string> status-line;
+    in property <bool> status-ok;
+    in property <string> beta-state: "open";
+    in property <string> beta-text;
+    in property <bool> safe-mode;
+    callback play();
+    callback stop();
+    callback cancel-download();
+    callback choose-version(string);
+    callback recheck-beta();
+    callback leave-safe-mode();
+
+    // Account
+    in property <bool> account-visible;
+    in property <string> account-label;
+    in property <image> account-head;
+    in property <bool> has-head;
+    in property <[AccountRow]> accounts;
+    in property <string> phase: "signed_out";
+    in property <string> user-code;
+    in property <string> verification-uri;
+    in property <bool> offline-only;
+    in property <bool> dev-build;
+    in-out property <bool> sign-in-open;
+    callback sign-in(bool);
+    callback cancel-sign-in();
+    callback switch-account(string);
+    callback remove-account(string);
+    callback sign-out();
+
+    // Client log and crash report
+    in-out property <bool> log-open;
+    in property <string> log-text;
+    callback refresh-log();
+    in-out property <bool> crash-open;
+    in property <string> crash-name;
+    in property <string> crash-status;
+    callback open-crash();
+    callback copy-crash();
+
+    // Settings
+    in property <string> player-name;
+    in property <bool> checker;
+    in property <bool> keep-open;
+    in property <bool> vsync;
+    in property <string> graphics-api;
+    in property <[Choice]> api-options;
+    in property <string> start-server;
+    in property <string> start-label;
+    in property <[Choice]> start-options;
+    callback set-pref(string, string);
+    callback settings-opened();
+
+    // Quick setup
+    in-out property <bool> quick-open;
+    in property <string> quick-state: "idle";
+    in property <string> quick-step;
+    in property <float> quick-done;
+    in property <string> quick-summary;
+    in property <[string]> quick-results;
+    in property <string> quick-choice;
+    in property <bool> quick-can-undo;
+    in property <bool> quick-ready;
+    in property <bool> on-battery;
+    in property <string> quick-mode: "max";
+    callback quick-start(string);
+    callback quick-cancel();
+    callback quick-undo();
+
+    // Import
+    in property <[ImportRow]> import-sources;
+    in property <bool> import-searching;
+    in property <string> import-status;
+    in property <bool> import-can-undo;
+    callback import-detect();
+    callback import-apply(string);
+    callback import-undo();
+
+    // Mods
+    in property <[ModRow]> mods;
+    in property <bool> mods-loading;
+    in property <string> mods-note;
+    in property <[string]> mod-categories;
+    in property <string> mod-busy;
+    in-out property <string> mod-query;
+    in-out property <string> mod-filter: "all";
+    callback load-mods();
+    callback filter-mods();
+    callback mod-action(string, string, bool);
+    callback add-own-mod();
+}

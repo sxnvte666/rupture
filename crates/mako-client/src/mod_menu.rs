@@ -24,6 +24,7 @@ use crate::mod_preview::{self, HealthPreview};
 use crate::mods::Mods;
 use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
+use crate::ui_motion::{Motion, mix};
 use crate::widgets::{Field, Rect};
 
 mod peakstone;
@@ -45,6 +46,9 @@ const CARD_MIN_W: f32 = 110.0;
 const RAIL_W: f32 = 36.0;
 const DRAWER_W: f32 = 122.0;
 const DRAWER_SECONDS: f32 = 0.16;
+/// The panel fades in and grows from slightly smaller when the menu opens.
+const OPEN_SECONDS: f32 = 0.2;
+const OPEN_SCALE: f32 = 0.965;
 const HEADER_H: f32 = 44.0;
 const TAB_H: f32 = 28.0;
 const TAB_PAD: f32 = 12.0;
@@ -1025,6 +1029,9 @@ pub struct ModMenu {
     list_scroll: SmoothScroll,
     wheel_rest: f32,
     anim_tick: Option<Instant>,
+    motion: Motion,
+    animated: bool,
+    opened: f32,
     drawer: f32,
     peakstone: peakstone::PeakstoneView,
     sky_preview: Option<SkyPreview>,
@@ -1239,45 +1246,47 @@ impl Caps {
     }
 }
 
-fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: Palette) {
+fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hover: f32, palette: Palette) {
     if on {
-        let fill = alpha(palette.accent, if hovered { 1.0 } else { 0.82 });
+        let fill = alpha(palette.accent, 0.82 + 0.18 * hover);
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        // A thin top light that brightens on hover gives the filled chip some depth.
+        let shine = rgba(0xffffff, 0.06 + 0.08 * hover);
+        ui.rect(rect.x + 2.0, rect.y + 0.6, rect.w - 4.0, 0.6, shine, 0.0);
         LABEL.centered(ui, rect, label, rgb(TEXT));
     } else {
-        let fill = if hovered {
-            palette.control_hover
-        } else {
-            palette.control
-        };
+        let fill = mix(palette.control, palette.control_hover, hover);
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
         ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.border, 3.0, 0.6);
-        let color = if hovered { rgb(TEXT) } else { palette.muted };
-        LABEL.centered(ui, rect, label, color);
+        LABEL.centered(ui, rect, label, mix(palette.muted, rgb(TEXT), hover));
     }
 }
 
-fn switch(ui: &mut Ui, rect: Rect, on: bool, hovered: bool, palette: Palette) {
+/// `on` and `hover` are eased amounts (0..1), so the knob slides and the track fades between states.
+fn switch(ui: &mut Ui, rect: Rect, on: f32, hover: f32, palette: Palette) {
     let radius = rect.h / 2.0;
-    let track = if on {
-        alpha(palette.accent, if hovered { 1.0 } else { 0.9 })
-    } else if hovered {
-        palette.control_hover
-    } else {
-        palette.control
-    };
-    ui.rect(rect.x, rect.y, rect.w, rect.h, track, radius);
-    if !on {
-        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, radius, 0.6);
-    }
+    let off_track = mix(palette.control, palette.control_hover, hover);
+    let on_track = alpha(palette.accent, 0.9 + 0.1 * hover);
+    ui.rect(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        mix(off_track, on_track, on),
+        radius,
+    );
+    let edge = alpha(palette.divider, palette.divider[3] * (1.0 - on));
+    ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, radius, 0.6);
     let knob = rect.h - 3.0;
-    let x = if on {
-        rect.x + rect.w - knob - 1.5
-    } else {
-        rect.x + 1.5
-    };
-    let color = if on { rgb(TEXT) } else { rgba(TEXT, 0.75) };
-    ui.rect(x, rect.y + 1.5, knob, knob, color, knob / 2.0);
+    let x = rect.x + 1.5 + (rect.w - knob - 3.0) * on;
+    ui.rect(
+        x,
+        rect.y + 1.5,
+        knob,
+        knob,
+        rgba(TEXT, 0.75 + 0.25 * on),
+        knob / 2.0,
+    );
 }
 fn gear_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     let w = (r * 0.2).max(0.8);
@@ -2135,6 +2144,9 @@ impl ModMenu {
             list_scroll: SmoothScroll::default(),
             wheel_rest: 0.0,
             anim_tick: None,
+            motion: Motion::default(),
+            animated: false,
+            opened: 1.0,
             drawer: 0.0,
             peakstone: peakstone::PeakstoneView::default(),
             sky_preview: None,
@@ -2612,6 +2624,7 @@ impl ModMenu {
         self.drawer = if self.drawer_pinned { 1.0 } else { 0.0 };
         self.drawer_hover = false;
         self.anim_tick = None;
+        self.opened = if self.animated { 0.0 } else { 1.0 };
         self.center_cursor = true;
         self.show(page);
     }
@@ -2627,9 +2640,15 @@ impl ModMenu {
         self.center_cursor = false;
     }
 
+    /// Turns on the open animation and eased hovers. Off by default so tests and screenshots see the settled menu.
+    pub fn set_animated(&mut self, on: bool) {
+        self.animated = on;
+    }
+
     pub fn skip_animation(&mut self) {
         self.hub_tick = None;
         self.anim_tick = None;
+        self.opened = 1.0;
     }
 
     fn animate(&mut self) {
@@ -2638,6 +2657,7 @@ impl ModMenu {
             .anim_tick
             .map(|last| now.saturating_duration_since(last).as_secs_f32());
         self.anim_tick = Some(now);
+        self.motion.frame(now, dt.is_none() || !self.animated);
         self.advance(dt);
     }
 
@@ -2667,6 +2687,7 @@ impl ModMenu {
                 self.grid_scroll.step(dt);
                 self.list_scroll.step(dt);
                 self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
+                self.opened = approach(self.opened, 1.0, dt / OPEN_SECONDS);
             }
             None => {
                 self.grid_scroll.finish();
@@ -3638,6 +3659,12 @@ impl ModMenu {
         self.hovered == Some(hit)
     }
 
+    /// Eased hover amount (0..1) for the widget at `rect`.
+    fn hover(&mut self, rect: Rect, hit: Hit) -> f32 {
+        let hovered = self.is_hovered(hit);
+        self.motion.hover(rect, hovered)
+    }
+
     fn is_focused(&self, hit: Hit) -> bool {
         let Some(focus) = self.focus else {
             return false;
@@ -3651,20 +3678,23 @@ impl ModMenu {
     }
 
     fn button(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, label: &str, primary: bool) {
-        let hovered = self.is_hovered(hit);
+        let hover = self.hover(rect, hit);
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 4.0);
         }
-        let fill = match (primary, hovered) {
-            (true, _) => self.palette.accent_soft,
-            (false, false) => self.palette.control,
-            (false, true) => self.palette.control_hover,
+        let fill = if primary {
+            alpha(
+                self.palette.accent_soft,
+                self.palette.accent_soft[3] * (1.0 + hover),
+            )
+        } else {
+            mix(self.palette.control, self.palette.control_hover, hover)
         };
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
         let mut color = rgb(TEXT);
         if primary {
             let mut edge = self.palette.accent;
-            edge[3] = if hovered { 0.9 } else { 0.55 };
+            edge[3] = 0.55 + 0.35 * hover;
             ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.7);
             color = self.palette.accent_text;
         }
@@ -3676,7 +3706,9 @@ impl ModMenu {
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 3.0);
         }
-        switch(ui, rect, on, self.is_hovered(hit), self.palette);
+        let hover = self.hover(rect, hit);
+        let on = self.motion.state(rect, on);
+        switch(ui, rect, on, hover, self.palette);
         self.push(rect, hit);
     }
 
@@ -3728,9 +3760,16 @@ impl ModMenu {
             }
             Page::Mods | Page::Settings | Page::Mod(_) | Page::Peakstone => {
                 self.animate();
+                let start = ui.vertex_count();
                 let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
                 self.draw_pressed(ui);
+                if self.opened < 1.0 {
+                    let open = smoothstep(self.opened);
+                    let scale = OPEN_SCALE + (1.0 - OPEN_SCALE) * open;
+                    ui.scale_since(start, (size.0 / 2.0, size.1 / 2.0), (scale, scale));
+                    ui.fade_since(start, open);
+                }
                 preview
             }
         };
@@ -3865,7 +3904,7 @@ impl ModMenu {
         for (hit, label, glyph, active) in shown() {
             let rect = Rect::new(x, tab_y, tab_width(TAB.width(ui, label)), TAB_H);
             let round = TAB_H / 2.0;
-            let hovered = self.is_hovered(hit);
+            let hover = self.hover(rect, hit);
             if active {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(0xc8141f, 0.2), round);
                 ui.stroke(
@@ -3877,24 +3916,15 @@ impl ModMenu {
                     round,
                     0.6,
                 );
-            } else if hovered {
-                ui.rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    self.palette.card_hover,
-                    round,
-                );
+            } else if hover > 0.0 {
+                let fill = alpha(self.palette.card_hover, self.palette.card_hover[3] * hover);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, fill, round);
             }
             if self.is_focused(hit) {
                 outline(ui, rect, self.palette.accent, round);
             }
-            let color = if active || hovered {
-                rgb(TEXT)
-            } else {
-                self.palette.muted
-            };
+            let lit = if active { 1.0 } else { hover };
+            let color = mix(self.palette.muted, rgb(TEXT), lit);
             let center = (rect.x + TAB_H / 2.0, rect.y + TAB_H / 2.0);
             glyph_icon(ui, glyph, center, 5.4, color);
             let top = rect.y + (TAB_H - ui.line_height(TAB.size)) / 2.0;
@@ -3909,12 +3939,11 @@ impl ModMenu {
             22.0,
             22.0,
         );
-        let color = if self.is_hovered(Hit::Close) {
-            ui.rect(close.x, close.y, close.w, close.h, rgb(DANGER), 5.0);
-            rgb(TEXT)
-        } else {
-            self.palette.muted
-        };
+        let hover = self.hover(close, Hit::Close);
+        if hover > 0.0 {
+            ui.rect(close.x, close.y, close.w, close.h, rgba(DANGER, hover), 5.0);
+        }
+        let color = mix(self.palette.muted, rgb(TEXT), hover);
         close_icon(ui, (close.x + 11.0, close.y + 11.0), 3.4, color);
         self.push(close, Hit::Close);
         ui.rect(
@@ -4239,7 +4268,7 @@ impl ModMenu {
                 }
             };
             let rect = Rect::new(side.x + 5.0, y, side.w - 10.0, SIDE_ROW_H);
-            let hovered = self.is_hovered(hit);
+            let hover = self.hover(rect, hit);
             if active {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(0xc8141f, 0.2), 5.0);
                 ui.stroke(
@@ -4251,17 +4280,15 @@ impl ModMenu {
                     5.0,
                     0.6,
                 );
-            } else if hovered {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 5.0);
+            } else if hover > 0.0 {
+                let fill = alpha(self.palette.card_hover, self.palette.card_hover[3] * hover);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
             }
             if self.is_focused(hit) {
                 outline(ui, rect, self.palette.accent, 5.0);
             }
-            let color = if active || hovered {
-                rgb(TEXT)
-            } else {
-                self.palette.muted
-            };
+            let lit = if active { 1.0 } else { hover };
+            let color = mix(self.palette.muted, rgb(TEXT), lit);
             let center = (p.x + RAIL_W / 2.0, rect.y + rect.h / 2.0);
             glyph_icon(ui, glyph, center, 5.2, color);
             if open > 0.0 {
@@ -4482,14 +4509,33 @@ impl ModMenu {
             )
         });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
+        let hover = self.motion.hover(card, hovered);
+        let lit = self.motion.state(card, enabled);
         let Rect { x, y, w, h } = card;
-        // Enabled cards glow warm with a red edge; the rest stay faint glass.
-        let (fill, edge) = match (enabled, hovered) {
-            (true, false) => (rgb(0x241210), rgba(0xeb4552, 0.55)),
-            (true, true) => (rgb(0x2e1614), rgba(0xeb4552, 0.8)),
-            (false, false) => (rgba(0xffe6e1, 0.035), rgba(0xffc8c8, 0.07)),
-            (false, true) => (rgba(0xffe6e1, 0.07), rgba(0xffc8c8, 0.18)),
-        };
+        // Enabled cards glow warm with a red edge; the rest stay faint glass. Both ease between states.
+        let fill = mix(
+            mix(rgba(0xffe6e1, 0.035), rgba(0xffe6e1, 0.07), hover),
+            mix(rgb(0x241210), rgb(0x2e1614), hover),
+            lit,
+        );
+        let edge = mix(
+            mix(rgba(0xffc8c8, 0.07), rgba(0xffc8c8, 0.18), hover),
+            mix(rgba(0xeb4552, 0.55), rgba(0xeb4552, 0.8), hover),
+            lit,
+        );
+        if hover > 0.0 {
+            // A soft halo outside the edge, so the card under the cursor lifts off the grid.
+            let halo = rgba(0xeb4552, 0.16 * hover);
+            ui.stroke(
+                x - 1.0,
+                y - 1.0,
+                w + 2.0,
+                h + 2.0,
+                halo,
+                CARD_RADIUS + 1.0,
+                1.2,
+            );
+        }
         ui.rect(x, y, w, h, fill, CARD_RADIUS);
         ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.5);
         self.push(card, Hit::Card(index));
@@ -4585,39 +4631,28 @@ impl ModMenu {
         hit: Hit,
         icon: impl FnOnce(&mut Ui, (f32, f32), Color),
     ) {
-        let hovered = self.is_hovered(hit);
+        let hover = self.hover(rect, hit);
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 3.0);
         }
-        if hovered {
-            let fill = self.palette.control_hover;
+        if hover > 0.0 {
+            let hover_fill = self.palette.control_hover;
+            let fill = alpha(hover_fill, hover_fill[3] * hover);
             ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
         }
-        let color = if hovered {
-            rgb(TEXT)
-        } else {
-            self.palette.muted
-        };
+        let color = mix(self.palette.muted, rgb(TEXT), hover);
         icon(ui, (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), color);
         self.push(rect, hit);
     }
 
     fn gear_button(&mut self, ui: &mut Ui, rect: Rect, hit: Hit) {
-        let hovered = self.is_hovered(hit);
+        let hover = self.hover(rect, hit);
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 4.0);
         }
-        let fill = if hovered {
-            alpha(self.palette.accent, 0.9)
-        } else {
-            self.palette.control
-        };
+        let fill = mix(self.palette.control, alpha(self.palette.accent, 0.9), hover);
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
-        let edge = if hovered {
-            self.palette.accent
-        } else {
-            self.palette.border
-        };
+        let edge = mix(self.palette.border, self.palette.accent, hover);
         ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.6);
         let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
         gear_icon(ui, center, rect.w * 0.37, rgb(TEXT));
@@ -4659,7 +4694,8 @@ impl ModMenu {
             );
         } else {
             let label = if enabled { "Enabled" } else { "Disabled" };
-            chip(ui, rect, label, enabled, self.is_hovered(hit), self.palette);
+            let hover = self.hover(rect, hit);
+            chip(ui, rect, label, enabled, hover, self.palette);
         }
         self.push(rect, hit);
     }

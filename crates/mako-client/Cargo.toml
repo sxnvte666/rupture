@@ -33,7 +33,6 @@ mako-sysmem.workspace = true
 mako-world.workspace = true
 mako-world-v774.workspace = true
 peakstone-host.workspace = true
-getrandom = "0.4"
 if-addrs = "0.13"
 image-webp.workspace = true
 mimalloc.workspace = true

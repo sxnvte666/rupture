@@ -46,15 +46,15 @@ Rupture is me taking it home and repainting it. Every engine bit is Mako's work.
 ## read this before you get excited
 
 - **No releases.** You build it yourself. Instructions are right below, it's two commands.
-- **Some data still goes to Mako.** Crash reports, the daily player count and (if you agree to it) usage stats still go to Mako's servers. You can switch them all off in the launcher (Settings → Privacy → Turn all off).
+- **No telemetry.** No crash reports, player count, usage stats or benchmark uploads. Crash reports stay on your disk. Sign-in still checks beta access, and in-game cosmetics still sync, with Mako's account server.
 - **Personal project.** No PRs, no support, no promises. If a bug isn't something I broke, report it to [Mako](https://github.com/makoclient/makoclient).
 
 ## build it
 
-You need stable Rust (the version is pinned in `rust-toolchain.toml`). On Linux you also need the dev packages for `libxkbcommon`, `wayland`, ALSA, GTK 3, WebKitGTK 4.1 and OpenSSL. On Fedora:
+You need stable Rust (the version is pinned in `rust-toolchain.toml`). On Linux you also need the dev packages for `libxkbcommon`, `wayland`, ALSA, OpenSSL and fontconfig. On Fedora:
 
 ```
-sudo dnf install libxkbcommon-devel wayland-devel alsa-lib-devel gtk3-devel webkit2gtk4.1-devel openssl-devel
+sudo dnf install libxkbcommon-devel wayland-devel alsa-lib-devel openssl-devel fontconfig-devel
 ```
 
 Build the game and the launcher, then start the launcher:

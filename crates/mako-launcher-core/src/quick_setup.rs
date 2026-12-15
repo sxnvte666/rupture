@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::preferences::{GraphicsApi, Preferences};
 
@@ -25,7 +25,6 @@ const FALLBACK_REFRESH: u32 = 60;
 const CANCEL_EXIT_CODE: i32 = 3;
 const UNLIMITED_FPS: u32 = 260;
 const TIE_FRACTION: f64 = 0.05;
-const REPORT_URL: &str = "https://telemetry.makoclient.com/v1/quick-setup";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -318,7 +317,6 @@ pub struct Job {
     pub client: PathBuf,
     pub work_dir: PathBuf,
     pub mode: Mode,
-    pub crash_reports: bool,
     pub minecraft_dir: Option<PathBuf>,
 }
 
@@ -357,7 +355,7 @@ impl QuickSetup {
     pub fn start(
         self: &Arc<Self>,
         job: Job,
-        on_done: impl FnOnce(&Report, &Machine) -> bool + Send + 'static,
+        on_done: impl FnOnce(&Report) -> bool + Send + 'static,
     ) -> Result<()> {
         if self.running.swap(true, Ordering::AcqRel) {
             bail!("Quick setup is already running.");
@@ -372,8 +370,8 @@ impl QuickSetup {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
             let progress = match this.measure(&job, on_battery) {
-                Ok(Some((mut report, machine))) => {
-                    report.applied = on_done(&report, &machine);
+                Ok(Some(mut report)) => {
+                    report.applied = on_done(&report);
                     Progress::Finished(report)
                 }
                 Ok(None) => Progress::Cancelled,
@@ -387,7 +385,7 @@ impl QuickSetup {
         Ok(())
     }
 
-    fn measure(&self, job: &Job, on_battery: bool) -> Result<Option<(Report, Machine)>> {
+    fn measure(&self, job: &Job, on_battery: bool) -> Result<Option<Report>> {
         fs::create_dir_all(&job.work_dir).context("Could not create the Quick setup folder.")?;
         let offered = GraphicsApi::offered();
         let mut runs: Vec<Measured> = Vec::new();
@@ -405,7 +403,7 @@ impl QuickSetup {
                         on_battery,
                         applied: false,
                     };
-                    return Ok(Some((report, machine)));
+                    return Ok(Some(report));
                 }
             };
             let total = estimate(job.mode, offered.len()).max(runs.len() + 1);
@@ -442,7 +440,7 @@ impl QuickSetup {
     ) -> Result<Option<Outcome>> {
         let mut command = Command::new(&job.client);
         command
-            .args(arguments(api, video, result, job.crash_reports, step))
+            .args(arguments(api, video, result, step))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -500,13 +498,7 @@ fn api_label(api: GraphicsApi) -> &'static str {
     }
 }
 
-fn arguments(
-    api: GraphicsApi,
-    video: Video,
-    result: &Path,
-    crash_reports: bool,
-    step: &str,
-) -> Vec<String> {
+fn arguments(api: GraphicsApi, video: Video, result: &Path, step: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "--benchmark",
         "--quick-setup",
@@ -530,9 +522,6 @@ fn arguments(
     .map(|arg| (*arg).to_string())
     .collect();
     args.push(result.display().to_string());
-    if !crash_reports {
-        args.push("--no-crash-reports".into());
-    }
     args
 }
 
@@ -742,63 +731,6 @@ pub fn undo(
 
 pub fn can_undo(undo_path: &Path) -> bool {
     undo_path.is_file()
-}
-
-pub fn report_body(report: &Report, machine: &Machine) -> Value {
-    let setting = |api: GraphicsApi, video: Video| {
-        json!({
-            "api": api.flag(),
-            "render_distance": video.render_distance,
-            "graphics": video.graphics(),
-            "smooth_lighting": video.smooth_lighting,
-        })
-    };
-    let runs: Vec<Value> = report
-        .runs
-        .iter()
-        .map(|run| {
-            let mut value = setting(run.api, run.video);
-            value["gpu"] = run.gpu.as_ref().map_or(
-                Value::Null,
-                |gpu| json!({ "name": gpu.name, "backend": gpu.backend, "driver": gpu.driver }),
-            );
-            value["outcome"] = json!(run.outcome);
-            value["fps"] = json!(run.fps);
-            value["low1_fps"] = json!(run.low1_fps);
-            value
-        })
-        .collect();
-    json!({
-        "v": 1,
-        "version": env!("MAKO_RELEASE_VERSION"),
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "cpu": machine.cpu,
-        "cpu_cores": machine.cpu_cores,
-        "ram_gb": machine.ram_gb,
-        "refresh_hz": machine.refresh_hz,
-        "on_battery": report.on_battery,
-        "target_fps": report.target_fps,
-        "runs": runs,
-        "chosen": report.choice.map_or(Value::Null, |choice| setting(choice.api, choice.video)),
-    })
-}
-
-pub fn send_report(body: &Value) -> bool {
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
-        return false;
-    };
-    client
-        .post(REPORT_URL)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body.to_string())
-        .send()
-        .is_ok_and(|response| response.status().is_success())
 }
 
 #[cfg(test)]
@@ -1174,53 +1106,11 @@ mod tests {
     }
 
     #[test]
-    fn the_report_matches_the_telemetry_schema_keys() {
-        let report = Report {
-            runs: vec![run(A, BASELINE, 300.0)],
-            mode: Mode::Balanced,
-            choice: Some(Choice {
-                api: A,
-                video: BASELINE,
-                cap: Cap::Uncapped,
-            }),
-            target_fps: 240,
-            on_battery: false,
-            applied: true,
-        };
-        let body = report_body(&report, &Machine::default());
-        let mut keys: Vec<&str> = body
-            .as_object()
-            .map_or(Vec::new(), |o| o.keys().map(String::as_str).collect());
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "arch",
-                "chosen",
-                "cpu",
-                "cpu_cores",
-                "on_battery",
-                "os",
-                "ram_gb",
-                "refresh_hz",
-                "runs",
-                "target_fps",
-                "v",
-                "version"
-            ]
-        );
-        assert_eq!(body["runs"][0]["api"], "vulkan");
-        assert_eq!(body["runs"][0]["outcome"], "ok");
-        assert_eq!(body["chosen"]["graphics"], "fancy");
-    }
-
-    #[test]
     fn benchmark_arguments_name_the_api_settings_and_result_file() {
         let args = arguments(
             A,
             LIGHTEST,
             Path::new("r.json"),
-            false,
             "Testing Vulkan, step 1 of 2",
         );
         let joined = args.join(" ");
@@ -1228,6 +1118,6 @@ mod tests {
             "--benchmark --quick-setup --step Testing Vulkan, step 1 of 2 --backend vulkan --warmup 3 --seconds 4"
         ));
         assert!(joined.contains("--render-distance 6 --graphics fast --smooth-lighting off"));
-        assert!(joined.ends_with("--result r.json --no-crash-reports"));
+        assert!(joined.ends_with("--result r.json"));
     }
 }

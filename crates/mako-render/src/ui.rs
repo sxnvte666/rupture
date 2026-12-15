@@ -273,6 +273,15 @@ impl Ui {
         }
     }
 
+    /// Moves everything drawn since `start` by `offset` UI units.
+    pub fn shift_since(&mut self, start: usize, offset: (f32, f32)) {
+        let (dx, dy) = (offset.0 * self.scale, offset.1 * self.scale);
+        for vertex in self.vertices.iter_mut().skip(start) {
+            vertex.pos[0] += dx;
+            vertex.pos[1] += dy;
+        }
+    }
+
     pub fn fade_since(&mut self, start: usize, opacity: f32) {
         let opacity = opacity.clamp(0.0, 1.0);
         for vertex in self.vertices.iter_mut().skip(start) {

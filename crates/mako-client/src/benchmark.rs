@@ -301,7 +301,6 @@ fn remove_old_runs(root: &Path, keep: &Path) {
     }
 }
 
-const RESULT_URL: &str = "https://bench.makoclient.com/v1/result";
 const GIB: f64 = 1_073_741_824.0;
 
 pub struct Run<'a> {
@@ -325,7 +324,7 @@ pub struct Run<'a> {
 pub fn report(run: &Run<'_>) -> serde_json::Value {
     json!({
         "tool": "mako-client --benchmark",
-        "version": env!("MAKO_RELEASE_VERSION"),
+        "version": env!("CARGO_PKG_VERSION"),
         "build": option_env!("MAKO_BUILD_HASH").unwrap_or("unknown"),
         "unix_time": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -503,55 +502,6 @@ pub fn save_error(message: &str, result: Option<&Path>) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn upload(run: &Run<'_>) {
-    if !crate::telemetry::analytics_allowed() {
-        return;
-    }
-    let Some(body) = upload_body(run) else {
-        log::warn!(
-            "benchmark result not sent: the run has no GPU timing, full view time, RAM size or refresh rate"
-        );
-        return;
-    };
-    if crate::telemetry::post_json(RESULT_URL, body.to_string().into_bytes()) {
-        println!("benchmark result sent");
-    } else {
-        log::warn!("benchmark result not sent: the server did not accept it");
-    }
-}
-
-fn upload_body(run: &Run<'_>) -> Option<serde_json::Value> {
-    let gpu_ms = run.summary.gpu.as_ref()?.avg_frame_ms;
-    let load_s = ms(run.start.as_ref()?.terrain?) / 1000.0;
-    let ram_gb = gib(ram_bytes()?);
-    let refresh_hz = hz_from_millihertz(run.refresh_millihertz?);
-    Some(json!({
-        "client_version": env!("MAKO_RELEASE_VERSION"),
-        "os": std::env::consts::OS,
-        "cpu_name": crate::telemetry::cap(&cpu_name(), 128),
-        "cpu_cores": std::thread::available_parallelism().map_or(0, |n| n.get()),
-        "ram_gb": ram_gb,
-        "gpu_name": crate::telemetry::cap(&run.adapter.name, 128),
-        "gpu_driver": crate::telemetry::cap(
-            format!("{} {}", run.adapter.driver, run.adapter.driver_info).trim(),
-            64,
-        ),
-        "resolution": format!("{}x{}", run.size.0, run.size.1),
-        "refresh_hz": refresh_hz,
-        "runs": [{
-            "label": "benchmark",
-            "render_distance": run.render_distance,
-            "fps_avg": run.summary.fps,
-            "fps_1low": run.summary.low_1_percent_fps,
-            "fps_01low": run.summary.low_01_percent_fps,
-            "p99_ms": run.summary.p99_ms,
-            "worst_ms": run.summary.worst_ms,
-            "gpu_ms": gpu_ms,
-            "load_s": load_s,
-        }],
-    }))
-}
-
 fn ram_bytes() -> Option<u64> {
     if cfg!(target_os = "linux") {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -723,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_units_match_the_worker() {
+    fn ram_and_refresh_units_convert() {
         assert_eq!(gib(3 * 1024 * 1024 * 1024), 3.0);
         assert_eq!(hz_from_millihertz(143_880), 144);
         assert_eq!(hz_from_millihertz(59_940), 60);

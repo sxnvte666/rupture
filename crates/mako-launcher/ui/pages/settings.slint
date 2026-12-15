@@ -1,0 +1,217 @@
+import { Theme } from "../theme.slint";
+import { Backend, Choice } from "../backend.slint";
+import { Button, Help, Hero, Label, Segmented, SectionHeading, Select, SettingRow, SideItem, Switch } from "../widgets.slint";
+
+export enum Section { game, performance, import, about }
+
+component NameField inherits Rectangle {
+    width: 200px;
+    height: 42px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.edge-strong;
+    background: Theme.raised;
+    input := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        text: Backend.player-name;
+        font-size: 14px;
+        color: Theme.strong;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: "Player name";
+        accepted => { Backend.set-pref("player_name", self.text); }
+        edited => { }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in-out property <Section> section: Section.game;
+    init => { self.shown = 1; }
+    // The page fades in and slides a little from the right when it opens.
+    property <float> shown: 0;
+    animate shown { duration: 380ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    opacity: self.shown;
+
+    VerticalLayout {
+        x: 72px;
+        y: 132px;
+        width: 300px;
+        alignment: start;
+        Label { text: "RUPTURE " + Backend.version-id; }
+        Hero {
+            text: "Settings";
+            font-size: 70px;
+        }
+        Rectangle { height: 28px; }
+        VerticalLayout {
+            spacing: 2px;
+            accessible-role: tab-list;
+            accessible-label: "Settings sections";
+            SideItem {
+                text: "Game";
+                active: root.section == Section.game;
+                clicked => { root.section = Section.game; }
+            }
+            SideItem {
+                text: "Performance";
+                active: root.section == Section.performance;
+                clicked => { root.section = Section.performance; }
+            }
+            SideItem {
+                text: "Import";
+                active: root.section == Section.import;
+                clicked => {
+                    root.section = Section.import;
+                    Backend.import-detect();
+                }
+            }
+            SideItem {
+                text: "About";
+                active: root.section == Section.about;
+                clicked => { root.section = Section.about; }
+            }
+        }
+    }
+
+    Rectangle {
+        x: 428px;
+        y: 132px;
+        width: 1px;
+        height: min(520px, root.height - 200px);
+        background: Theme.edge;
+    }
+
+    Flickable {
+        x: 480px + (1 - root.shown) * 24px;
+        y: 132px;
+        width: min(888px, root.width - 480px - 72px);
+        height: root.height - 132px - 56px;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            alignment: start;
+            spacing: 6px;
+
+            if root.section == Section.game: VerticalLayout {
+                SectionHeading { text: "GAME"; }
+                if Backend.dev-build: SettingRow {
+                    title: "Player name";
+                    help: "Your name on offline servers. 3 to 16 letters, numbers or underscores. Press Enter to save.";
+                    NameField { }
+                }
+                if Backend.dev-build: SettingRow {
+                    title: "Checker textures";
+                    help: "Test textures instead of the Minecraft ones.";
+                    Switch {
+                        label: "Checker textures";
+                        checked: Backend.checker;
+                        toggled(on) => { Backend.set-pref("checker", on ? "true" : "false"); }
+                    }
+                }
+                SettingRow {
+                    title: "Start in";
+                    help: "Where Play takes you: the main menu, or straight into a saved server.";
+                    Select {
+                        label: "Start in";
+                        options: Backend.start-options;
+                        value: Backend.start-server;
+                        value-label: Backend.start-label;
+                        selected(value) => { Backend.set-pref("start_server", value); }
+                    }
+                }
+                SettingRow {
+                    title: "Launcher while playing";
+                    help: "Hide closes the launcher while the game runs and brings it back after.";
+                    Segmented {
+                        options: [{ value: "hide", label: "Hide" }, { value: "keep", label: "Keep open" }];
+                        value: Backend.keep-open ? "keep" : "hide";
+                        selected(value) => { Backend.set-pref("keep_open", value == "keep" ? "true" : "false"); }
+                    }
+                }
+                SettingRow {
+                    title: "Vertical sync";
+                    help: "Match frames to your display's refresh rate. Off gives the highest FPS.";
+                    Switch {
+                        label: "Vertical sync";
+                        checked: Backend.vsync;
+                        toggled(on) => { Backend.set-pref("vertical_sync", on ? "true" : "false"); }
+                    }
+                }
+            }
+
+            if root.section == Section.performance: VerticalLayout {
+                SectionHeading { text: "PERFORMANCE"; }
+                SettingRow {
+                    title: "Optimize for your PC";
+                    help: Backend.quick-summary != "" ? Backend.quick-summary : "Tests each graphics API for about 30 seconds and keeps the fastest. You can undo it.";
+                    if Backend.quick-can-undo: Button {
+                        text: "Not working?";
+                        clicked => { Backend.quick-undo(); }
+                    }
+                    Button {
+                        text: Backend.quick-summary != "" ? "Run again" : "Optimize";
+                        primary: true;
+                        enabled: Backend.quick-ready && !Backend.running;
+                        clicked => { Backend.quick-open = true; }
+                    }
+                }
+                SettingRow {
+                    title: "Graphics API";
+                    help: "Automatic picks a safe default. Optimize sets this for you.";
+                    Segmented {
+                        options: Backend.api-options;
+                        value: Backend.graphics-api;
+                        selected(value) => { Backend.set-pref("graphics_api", value); }
+                    }
+                }
+            }
+
+            if root.section == Section.import: VerticalLayout {
+                spacing: 6px;
+                SectionHeading { text: "IMPORT FROM ANOTHER CLIENT"; }
+                if Backend.import-searching: Help { text: "Looking for other clients…"; }
+                if !Backend.import-searching && Backend.import-sources.length == 0: Help {
+                    text: "No other client found on this computer.";
+                }
+                for source in Backend.import-sources: SettingRow {
+                    title: source.label;
+                    help: source.detail;
+                    Button {
+                        text: source.supported ? "Import" : "Not supported yet";
+                        primary: source.supported;
+                        enabled: source.supported;
+                        clicked => { Backend.import-apply(source.id); }
+                    }
+                }
+                if Backend.import-status != "": Help { text: Backend.import-status; }
+                if Backend.import-can-undo: HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: "Undo last import";
+                        clicked => { Backend.import-undo(); }
+                    }
+                }
+                Help {
+                    text: "Your current settings are backed up first. See past imports in the game: Mods, Settings, Import.";
+                }
+            }
+
+            if root.section == Section.about: VerticalLayout {
+                SectionHeading { text: "ABOUT"; }
+                SettingRow {
+                    title: "Launcher";
+                    help: "Rupture launcher " + Backend.launcher-version;
+                }
+                SettingRow {
+                    title: "Minecraft";
+                    help: Backend.version-id;
+                }
+                SettingRow {
+                    title: "Not affiliated with Mojang or Microsoft.";
+                    help: "Minecraft is a trademark of Mojang AB.";
+                }
+            }
+        }
+    }
+}

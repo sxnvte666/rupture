@@ -25,6 +25,7 @@ use crate::mod_menu::{Glyph, glyph_icon};
 use crate::net::Target;
 use crate::profile_chip::{self, Profile};
 use crate::text::{draw_spans, wrap_spans};
+use crate::ui_motion::{Motion, mix, smooth};
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
 use mako_inventory::text_edit::Clipboard;
@@ -71,6 +72,13 @@ const YES_NO_W: f32 = 150.0;
 const YELLOW: u32 = 0xffff55;
 const PROFILE_GAP: f32 = 6.0;
 const MAIN_RADIUS: f32 = 8.0;
+/// The title entrance: the logo, then each button, fade in and rise into place.
+const INTRO_SECONDS: f32 = 0.45;
+const INTRO_STAGGER: f32 = 0.06;
+const INTRO_RISE: f32 = 10.0;
+/// How far a hovered main button lifts.
+const HOVER_LIFT: f32 = 1.5;
+const EMBERS: u32 = 36;
 const BAR_MARGIN: f32 = 12.0;
 const LOGO_SIZE: f32 = 26.0;
 const LOGO_GAP: f32 = 16.0;
@@ -336,6 +344,9 @@ pub struct Menu {
     last_server: Option<String>,
     reconnect_allowed: bool,
     started_at: Instant,
+    motion: Motion,
+    animated: bool,
+    title_since: Option<Instant>,
     wallpaper: Option<(f32, f32)>,
     panorama: bool,
     lang: Arc<Translations>,
@@ -565,6 +576,9 @@ impl Menu {
             last_server: None,
             reconnect_allowed: true,
             started_at: Instant::now(),
+            motion: Motion::default(),
+            animated: false,
+            title_since: None,
             wallpaper: None,
             panorama: false,
             lang: Arc::new(Translations::default()),
@@ -666,6 +680,12 @@ impl Menu {
 
     pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
         self.wallpaper = view;
+    }
+
+    /// Turns on hover easing, the title entrance and the embers. Off by default so tests and screenshots see the
+    /// settled screen.
+    pub fn set_animated(&mut self, on: bool) {
+        self.animated = on;
     }
 
     pub fn set_panorama(&mut self, active: bool) {
@@ -2032,6 +2052,15 @@ impl Menu {
         let (w, h) = size;
         let palette = Palette::new(accent);
         let title = self.page == Page::Title;
+        self.motion.frame(now, !self.animated);
+        if title && self.title_since.is_none() {
+            self.title_since = Some(now);
+        }
+        let intro_time = match self.title_since {
+            Some(since) if self.animated => now.saturating_duration_since(since).as_secs_f32(),
+            _ => f32::MAX,
+        };
+        let rupture_look = self.button_style != ButtonStyle::Vanilla;
         // The renderer draws the panorama behind the UI on these pages.
         let panorama = self.panorama && matches!(self.page, Page::Title | Page::Servers { .. });
         if !panorama {
@@ -2040,6 +2069,15 @@ impl Menu {
                 if let Some((aspect, alpha)) = self.wallpaper {
                     ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
                     ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+                }
+                if rupture_look {
+                    // Screenshots and tests get a fixed moment, so the embers are there but do not move.
+                    let seconds = if self.animated {
+                        now.saturating_duration_since(self.started_at).as_secs_f32()
+                    } else {
+                        7.0
+                    };
+                    embers(ui, size, seconds);
                 }
             } else {
                 widgets::background(ui);
@@ -2050,6 +2088,7 @@ impl Menu {
         match &self.page {
             Page::Title => {
                 let layout = self.title_layout(size);
+                let logo_start = ui.vertex_count();
                 if layout.logo_size > 0.0 {
                     let mut logo = layout.logo_size;
                     let (width, _) = crate::brand::lockup_size(ui, logo, true);
@@ -2075,6 +2114,7 @@ impl Menu {
                         red,
                     );
                 }
+                intro(ui, logo_start, intro_time, 0.0, -1.0);
                 if let Some(offer) = &self.import_offer {
                     let (import_x, _) = Self::offer_buttons_x(w);
                     let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
@@ -2426,11 +2466,16 @@ impl Menu {
                     bar.w + 2.0 * pad,
                     bar.h + 2.0 * pad,
                 );
-                glass(ui, pill, false);
+                let start = ui.vertex_count();
+                glass(ui, pill, 0.0);
+                let delay = INTRO_STAGGER * items.len() as f32;
+                intro(ui, start, intro_time, delay, 1.0);
             }
         }
-        for item in items {
+        for (index, item) in items.into_iter().enumerate() {
             let hover = item.rect.contains(self.cursor);
+            let eased = self.motion.hover(item.rect, hover && item.enabled);
+            let start = ui.vertex_count();
             if title && item.id == Action::Accounts {
                 profile_chip::draw(ui, font, item.rect, &self.profile, self.cursor);
             } else if title
@@ -2446,9 +2491,9 @@ impl Menu {
                 widgets::button(ui, font, item.rect, &item.label, item.enabled, self.cursor);
             } else if title && let Some(glyph) = main_glyph(item.id) {
                 let primary = item.id == Action::Singleplayer;
-                main_button(ui, item.rect, glyph, &item.label, hover, primary);
+                main_button(ui, item.rect, glyph, &item.label, eased, primary);
             } else if title && let Some(glyph) = bar_glyph(item.id) {
-                bar_button(ui, item.rect, glyph, hover, item.id == Action::Quit);
+                bar_button(ui, item.rect, glyph, eased, item.id == Action::Quit);
                 if hover {
                     tip = Some((item.rect, item.label));
                 }
@@ -2472,7 +2517,15 @@ impl Menu {
                     _ => {}
                 }
             }
+            if title {
+                if main_glyph(item.id).is_some() && rupture_look && eased > 0.0 {
+                    ui.shift_since(start, (0.0, -HOVER_LIFT * eased));
+                }
+                let delay = INTRO_STAGGER * (index + 1) as f32;
+                intro(ui, start, intro_time, delay, 1.0);
+            }
         }
+
         if let Some((rect, label)) = tip {
             if vanilla {
                 let spans = [Span {
@@ -2740,29 +2793,47 @@ fn bar_glyph(id: Action) -> Option<Glyph> {
     }
 }
 
-fn glass(ui: &mut Ui, rect: Rect, hover: bool) {
-    let (fill, edge) = if hover {
-        (rgba(0x1c1013, 0.86), rgba(0xeb4552, 0.55))
-    } else {
-        (rgba(0x0a0506, 0.66), rgba(0xffc8c8, 0.15))
-    };
+fn glass(ui: &mut Ui, rect: Rect, hover: f32) {
+    let fill = mix(rgba(0x0a0506, 0.66), rgba(0x1c1013, 0.86), hover);
+    let edge = mix(rgba(0xffc8c8, 0.15), rgba(0xeb4552, 0.55), hover);
     ui.rect(rect.x, rect.y, rect.w, rect.h, fill, MAIN_RADIUS);
     ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, MAIN_RADIUS, 0.8);
 }
 
-fn main_button(ui: &mut Ui, rect: Rect, glyph: Glyph, label: &str, hover: bool, primary: bool) {
+fn main_button(ui: &mut Ui, rect: Rect, glyph: Glyph, label: &str, hover: f32, primary: bool) {
     if primary {
-        let (top, bottom) = if hover {
-            (0xe0283a, 0x8f0f1b)
-        } else {
-            (0xd01825, 0x7a0b14)
-        };
+        // A red glow pools under the primary button and grows on hover.
+        for ring in 1..=3 {
+            let grow = ring as f32 * (1.5 + 1.5 * hover);
+            let glow = rgba(0xd01825, (0.07 + 0.07 * hover) / ring as f32);
+            let (x, y) = (rect.x - grow, rect.y - grow + 2.0);
+            ui.rect(
+                x,
+                y,
+                rect.w + 2.0 * grow,
+                rect.h + 2.0 * grow,
+                glow,
+                MAIN_RADIUS + grow,
+            );
+        }
+        let top = mix(rgb(0xd01825), rgb(0xe0283a), hover);
+        let bottom = mix(rgb(0x7a0b14), rgb(0x8f0f1b), hover);
         let rect_tuple = (rect.x, rect.y, rect.w, rect.h);
-        ui.gradient_rect(rect_tuple, (rgb(top), rgb(bottom)), MAIN_RADIUS);
+        ui.gradient_rect(rect_tuple, (top, bottom), MAIN_RADIUS);
+        let shine = rgba(WHITE, 0.1 + 0.08 * hover);
+        let inset = MAIN_RADIUS * 0.75;
+        ui.rect(
+            rect.x + inset,
+            rect.y + 0.8,
+            rect.w - 2.0 * inset,
+            0.8,
+            shine,
+            0.0,
+        );
     } else {
         glass(ui, rect, hover);
     }
-    let color = rgba(WHITE, if hover { 1.0 } else { 0.9 });
+    let color = rgba(WHITE, 0.9 + 0.1 * hover);
     let icon = LABEL_SIZE * 0.7;
     let gap = 7.0;
     let text_w = ui.text_width(label, LABEL_SIZE, Weight::SemiBold);
@@ -2780,23 +2851,55 @@ fn main_button(ui: &mut Ui, rect: Rect, glyph: Glyph, label: &str, hover: bool, 
     );
 }
 
-fn bar_button(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool, danger: bool) {
-    if hover && danger {
-        ui.rect(
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h,
-            rgba(DANGER, 0.85),
-            MAIN_RADIUS,
-        );
-    } else if hover {
-        let fill = rgba(0xffc8c8, 0.1);
+fn bar_button(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: f32, danger: bool) {
+    if hover > 0.0 {
+        let fill = if danger {
+            rgba(DANGER, 0.85 * hover)
+        } else {
+            rgba(0xffc8c8, 0.1 * hover)
+        };
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, MAIN_RADIUS);
     }
-    let color = rgba(WHITE, if hover { 1.0 } else { 0.85 });
+    let color = rgba(WHITE, 0.85 + 0.15 * hover);
     let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     glyph_icon(ui, glyph, center, rect.w * 0.3, color);
+}
+
+/// Fades and slides everything drawn since `start` into place. `direction` is -1 to come down, 1 to rise up.
+fn intro(ui: &mut Ui, start: usize, seconds: f32, delay: f32, direction: f32) {
+    let amount = smooth((seconds - delay) / INTRO_SECONDS);
+    if amount < 1.0 {
+        ui.shift_since(start, (0.0, direction * INTRO_RISE * (1.0 - amount)));
+        ui.fade_since(start, amount);
+    }
+}
+
+/// A pseudo-random number in 0..1 for ember `index`, channel `channel`. Fixed, so the embers keep their paths.
+fn ember_noise(index: u32, channel: u32) -> f32 {
+    let mut v = index.wrapping_mul(0x9E37_79B1) ^ channel.wrapping_mul(0x85EB_CA6B);
+    v ^= v >> 15;
+    v = v.wrapping_mul(0x2C1B_3C6D);
+    v ^= v >> 12;
+    (v % 1000) as f32 / 1000.0
+}
+
+/// Faint embers drift up over the title wallpaper and fade out near the top, so the screen breathes.
+fn embers(ui: &mut Ui, (w, h): (f32, f32), seconds: f32) {
+    let travel = h + 20.0;
+    for index in 0..EMBERS {
+        let noise = |channel| ember_noise(index, channel);
+        let speed = 5.0 + 11.0 * noise(1);
+        let y = h + 10.0 - (seconds * speed + noise(2) * travel) % travel;
+        let sway = (seconds * (0.4 + 0.5 * noise(3)) + noise(4) * std::f32::consts::TAU).sin();
+        let x = noise(5) * w + sway * 6.0;
+        let fade = (y / h).clamp(0.0, 1.0);
+        let alpha = (0.18 + 0.5 * noise(6)) * fade;
+        let size = 0.7 + 1.1 * noise(7);
+        let glow = size * 3.0;
+        let (gx, gy) = (x - glow / 2.0 + size / 2.0, y - glow / 2.0 + size / 2.0);
+        ui.rect(gx, gy, glow, glow, rgba(0xff4652, 0.16 * alpha), glow / 2.0);
+        ui.rect(x, y, size, size, rgba(0xff7a82, alpha), size / 2.0);
+    }
 }
 
 fn vanilla_bar_icon(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool) {

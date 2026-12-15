@@ -63,34 +63,9 @@ pub struct ClientProcess {
     session: Session,
     started: Option<SystemTime>,
     crash_dir: Option<PathBuf>,
-    /// The client's `telemetry` folder. The launcher leaves a note there on how the process ended, so the client's
-    /// next report on an unexpected exit can name the exit code and skip runs the player stopped from the launcher.
-    exit_note_dir: Option<PathBuf>,
     crash_report: Option<PathBuf>,
     previous_report: Option<PathBuf>,
     ended: Option<Session>,
-}
-
-const EXIT_NOTE: &str = "last-exit";
-
-/// A short, plain description of how the client ended: the exit code (Windows crash codes such as 0xC0000005 in
-/// hex, the way they are looked up) or the signal that ended it.
-fn describe_exit(status: &std::process::ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        return if cfg!(windows) && code < 0 {
-            format!("0x{:08X}", code as u32)
-        } else {
-            code.to_string()
-        };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return format!("signal {signal}");
-        }
-    }
-    "unknown".to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,15 +94,6 @@ pub fn arguments(
     }
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
-    }
-    if preferences.analytics == Some(true) {
-        args.push("--analytics".into());
-    }
-    if !preferences.crash_reports {
-        args.push("--no-crash-reports".into());
-    }
-    if preferences.daily_count {
-        args.push("--daily-count".into());
     }
     if preferences.safe_mode {
         args.push("--safe-mode".into());
@@ -159,19 +125,6 @@ impl ClientProcess {
         }
     }
 
-    pub fn with_exit_notes(mut self, dir: Option<PathBuf>) -> Self {
-        self.exit_note_dir = dir;
-        self
-    }
-
-    fn note_exit(&self, how: &str) {
-        if let Some(dir) = &self.exit_note_dir
-            && std::fs::create_dir_all(dir).is_ok()
-        {
-            let _ = std::fs::write(dir.join(EXIT_NOTE), format!("exit={how}\n"));
-        }
-    }
-
     pub fn crash_report(&self) -> Option<&Path> {
         self.crash_report.as_deref()
     }
@@ -189,7 +142,6 @@ impl ClientProcess {
                 .context("Could not check the client process.")?
         {
             self.crash_report = self.find_crash_report();
-            self.note_exit(&describe_exit(&status));
             self.session = Session {
                 running: false,
                 exit_code: status.code(),
@@ -328,7 +280,6 @@ impl ClientProcess {
                 .wait()
                 .context("Could not collect the client exit status.")?;
             self.child = None;
-            self.note_exit("stopped");
         }
         self.crash_report = None;
         self.session = Session::default();
@@ -440,20 +391,6 @@ mod tests {
             assert_eq!(client.take_ended()?, Some(session));
             assert_eq!(client.take_ended()?, None);
         }
-        Ok(())
-    }
-
-    #[test]
-    fn the_end_of_each_run_is_noted_for_the_client() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let note = || std::fs::read_to_string(dir.path().join(EXIT_NOTE)).unwrap_or_default();
-        let mut client = ClientProcess::default().with_exit_notes(Some(dir.path().to_path_buf()));
-        client.start(&mut fixture("failure")?, None, None)?;
-        wait_for_session_end(&mut client)?;
-        assert_eq!(note(), "exit=23\n");
-        client.start(&mut fixture("sleep")?, None, None)?;
-        client.stop()?;
-        assert_eq!(note(), "exit=stopped\n");
         Ok(())
     }
 
@@ -627,8 +564,7 @@ mod tests {
                 "Notch",
                 "--game-version",
                 "1.8.9",
-                "--session-from-stdin",
-                "--daily-count"
+                "--session-from-stdin"
             ]
         );
         assert!(args.iter().all(|arg| !arg.contains("SECRET-VALUE")));
@@ -652,7 +588,6 @@ mod tests {
     fn builds_only_valid_client_arguments() -> Result<()> {
         let mut preferences = Preferences {
             checker: true,
-            daily_count: false,
             ..Preferences::default()
         };
         let mut expected = vec!["--name", "MakoDev", "--game-version", "1.8.9"];
@@ -705,36 +640,6 @@ mod tests {
         }
         preferences.game_version = "--headless".into();
         assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn privacy_flags_follow_the_players_choices() -> Result<()> {
-        let base = ["--name", "MakoDev", "--game-version", "1.8.9"];
-        let args = |analytics, crash_reports| {
-            arguments(
-                &Preferences {
-                    analytics,
-                    crash_reports,
-                    daily_count: false,
-                    ..Preferences::default()
-                },
-                None,
-                Start::Multiplayer,
-            )
-        };
-        assert_eq!(args(None, true)?, base);
-        assert_eq!(args(Some(false), true)?, base);
-        let mut expected = base.to_vec();
-        expected.push("--analytics");
-        assert_eq!(args(Some(true), true)?, expected);
-        let mut expected = base.to_vec();
-        expected.push("--no-crash-reports");
-        assert_eq!(args(None, false)?, expected);
-        expected.insert(base.len(), "--analytics");
-        assert_eq!(args(Some(true), false)?, expected);
-        let counted = arguments(&Preferences::default(), None, Start::Multiplayer)?;
-        assert_eq!(counted.last().map(String::as_str), Some("--daily-count"));
         Ok(())
     }
 

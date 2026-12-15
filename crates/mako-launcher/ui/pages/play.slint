@@ -1,0 +1,411 @@
+import { Theme } from "../theme.slint";
+import { Backend } from "../backend.slint";
+import { Button, Icon, Label, Hero, TextLink } from "../widgets.slint";
+
+// The crack under the Play button. It tears open from the left when the page opens, its glow beats with the
+// Play button, and a spark of light runs along it now and then.
+component CrackLine inherits Path {
+    viewbox-width: 460;
+    viewbox-height: 22;
+    commands: "M0 11 L41 8 L86 6 L130 12 L175 15 L213 8 L249 13 L278 16 L301 18 L328 12 L361 12 L390 11 L429 5 L460 4";
+    fill: transparent;
+}
+
+// One window of the spark: a clipped stretch of a brighter line around `at`. Three nested windows of falling
+// brightness give the spark a soft tail without a gradient stroke.
+component Spark inherits Rectangle {
+    in property <length> at;
+    in property <length> reach;
+    in property <color> tint;
+    x: self.at - self.reach / 2;
+    width: self.reach;
+    clip: true;
+    CrackLine {
+        x: -parent.x;
+        width: 460px;
+        height: 22px;
+        stroke: root.tint;
+        stroke-width: 1.5px;
+    }
+}
+
+component Crack inherits Rectangle {
+    width: 460px;
+    height: 22px;
+    property <float> torn: 0;
+    init => { self.torn = 1; }
+    animate torn { duration: 900ms; delay: 250ms; easing: cubic-bezier(0.65, 0, 0.35, 1); }
+    property <float> beat: 0.5 + 0.5 * Math.sin(animation-tick() / 2.6s * 1turn);
+    // The spark crosses in 1.4 s, then rests for 2.6 s before the next run.
+    property <float> cycle: Math.mod(animation-tick() / 1s, 4.0);
+    property <length> spark-at: (self.cycle / 1.4) * (self.width + 120px) - 60px;
+
+    Rectangle {
+        x: 0;
+        width: parent.width * root.torn;
+        clip: true;
+        CrackLine {
+            x: 0;
+            width: 460px;
+            height: 22px;
+            stroke: #ff4652;
+            stroke-width: 5px;
+            opacity: 0.12 + 0.2 * root.beat;
+        }
+        CrackLine {
+            x: 0;
+            width: 460px;
+            height: 22px;
+            stroke: Theme.crack;
+            stroke-width: 1.5px;
+        }
+        if root.cycle < 1.4: Spark { at: root.spark-at; reach: 90px; tint: #ff8a92; }
+        if root.cycle < 1.4: Spark { at: root.spark-at; reach: 44px; tint: #ffc2c7; }
+        if root.cycle < 1.4: Spark { at: root.spark-at; reach: 14px; tint: #ffffff; }
+    }
+}
+
+component VersionPicker inherits Rectangle {
+    width: row.preferred-width + 4px;
+    height: 38px;
+    accessible-role: combobox;
+    accessible-label: "Minecraft version";
+    accessible-value: "Rupture " + Backend.version-id;
+    accessible-action-default => { popup.show(); }
+
+    row := HorizontalLayout {
+        x: 2px;
+        spacing: 10px;
+        alignment: start;
+        Text {
+            text: "Rupture " + Backend.version-id;
+            font-size: 15px;
+            font-weight: 500;
+            color: touch.has-hover ? Theme.white : Theme.strong;
+            vertical-alignment: center;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            d: "m6 9 6 6 6-6";
+            tint: Theme.strong;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.edge-strong;
+    }
+
+    touch := TouchArea {
+        enabled: !Backend.running && !Backend.files-running;
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: -self.height - 8px;
+        width: 320px;
+        height: list.preferred-height;
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.edge-strong;
+            clip: true;
+            list := VerticalLayout {
+                padding: 6px;
+                for version in Backend.versions: Rectangle {
+                    height: version.available ? 52px : 34px;
+                    border-radius: 10px;
+                    background: version.available && pick.has-hover ? Theme.hover : transparent;
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        HorizontalLayout {
+                            Text {
+                                text: version.name;
+                                font-size: 14px;
+                                font-weight: version.id == Backend.version-id ? 600 : 500;
+                                color: !version.available ? Theme.muted : version.id == Backend.version-id ? Theme.strong : Theme.text;
+                            }
+                            Text {
+                                horizontal-alignment: right;
+                                text: !version.available ? "Coming soon or never :)" : version.installed ? "Installed" : "Downloads on Play";
+                                font-family: Theme.mono;
+                                font-size: 11px;
+                                color: version.id == Backend.version-id ? Theme.accent : Theme.muted;
+                            }
+                        }
+                        if version.available: Text {
+                            text: version.summary;
+                            font-size: 12.5px;
+                            color: Theme.muted;
+                        }
+                    }
+                    pick := TouchArea {
+                        enabled: version.available;
+                        mouse-cursor: version.available ? pointer : default;
+                        clicked => { Backend.choose-version(version.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Faint embers drift up over the scene, as on the game's title screen. animation-tick() repaints every frame,
+// so the embers live on the Play page only.
+component Embers inherits Rectangle {
+    property <float> seconds: animation-tick() / 1s;
+    for index in 28: Rectangle {
+        // Fixed pseudo-random numbers per ember, so each keeps its own path.
+        property <float> n1: Math.mod(Math.abs(Math.sin((index * 12.9898 + 1.7) * 1rad) * 43758.5453), 1.0);
+        property <float> n2: Math.mod(Math.abs(Math.sin((index * 78.233 + 3.1) * 1rad) * 24634.6345), 1.0);
+        property <float> n3: Math.mod(Math.abs(Math.sin((index * 39.425 + 5.3) * 1rad) * 31871.2131), 1.0);
+        property <float> n4: Math.mod(Math.abs(Math.sin((index * 93.989 + 7.9) * 1rad) * 17351.7713), 1.0);
+        property <float> travel: (root.height + 30px) / 1px;
+        property <float> rise: Math.mod(root.seconds * (8 + 16 * self.n1) + self.n2 * self.travel, self.travel);
+        property <float> life: clamp(1 - self.rise / self.travel, 0, 1);
+        property <length> size: 1.5px + 2px * self.n3;
+        x: self.n4 * root.width + Math.sin((root.seconds * (0.35 + 0.4 * self.n2) + self.n3 * 6.28) * 1rad) * 9px;
+        y: root.height + 10px - self.rise * 1px;
+        width: self.size * 4;
+        height: self.size * 4;
+        border-radius: self.width / 2;
+        background: #ff465226;
+        opacity: (0.25 + 0.55 * self.n1) * self.life;
+        Rectangle {
+            width: parent.size;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: #ff7a82;
+        }
+    }
+}
+
+component PlayButton inherits Rectangle {
+    in property <length> size;
+    property <bool> enabled: Backend.running || Backend.can-play;
+    width: row.preferred-width;
+    height: word.preferred-height;
+    opacity: self.enabled ? 1 : 0.55;
+    accessible-role: button;
+    accessible-label: Backend.running ? "Stop the game" : "Play Rupture " + Backend.version-id;
+    accessible-action-default => { root.press(); }
+
+    row := HorizontalLayout {
+        spacing: 28px;
+        alignment: start;
+        word := Hero {
+            text: Backend.running ? "Stop" : "Play";
+            font-size: root.size;
+            color: touch.has-hover && root.enabled ? Theme.white : Theme.strong;
+            animate color { duration: 200ms; }
+        }
+        // The slot keeps its size; the disc inside grows on hover without moving the word.
+        Rectangle {
+            y: (parent.height - self.height) / 2 + 7px;
+            width: 68px;
+            height: 68px;
+            disc := Rectangle {
+                property <bool> lifted: touch.has-hover && root.enabled;
+                // A slow heartbeat in the glow while the button waits to be pressed.
+                property <float> beat: 0.5 + 0.5 * Math.sin(animation-tick() / 2.6s * 1turn);
+                width: self.lifted ? 78px : 68px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: @linear-gradient(135deg, Theme.red 0%, Theme.crimson 100%);
+                drop-shadow-blur: 30px + 18px * self.beat + (self.lifted ? 14px : 0px);
+                drop-shadow-offset-y: 14px;
+                drop-shadow-color: self.lifted ? #d01825c8 : #d0182590;
+                animate width { duration: 260ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+                Icon {
+                    width: 26px;
+                    height: 26px;
+                    d: Backend.running ? "M7 7h10v10H7z" : "M7 4.5v15l12-7.5z";
+                    tint: Theme.white;
+                    fill: Theme.white;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.press(); }
+    }
+
+    function press() {
+        if Backend.running {
+            Backend.stop();
+        } else {
+            Backend.play();
+        }
+    }
+}
+
+export component PlayPage inherits Rectangle {
+    callback open-settings;
+    // Set once the page exists, so the content fades and rises into place.
+    property <float> shown: 0;
+    init => { self.shown = 1; }
+    animate shown { duration: 700ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+
+    Embers { }
+
+    stack := VerticalLayout {
+        x: 72px;
+        y: root.height - 112px - self.preferred-height + (1 - root.shown) * 24px;
+        opacity: root.shown;
+        width: min(640px, root.width - 144px);
+        spacing: 20px;
+        alignment: start;
+
+        Label { text: Backend.version-name; }
+
+        if Backend.beta-state != "locked": PlayButton {
+            size: clamp(root.height * 0.19, 96px, 173px);
+        }
+
+        if Backend.beta-state == "locked": VerticalLayout {
+            spacing: 14px;
+            Text {
+                text: "Locked";
+                font-family: Theme.serif;
+                font-weight: 600;
+                font-size: 96px;
+                color: Theme.strong;
+            }
+            Text {
+                text: Backend.beta-text;
+                font-size: 14px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Check again";
+                    clicked => { Backend.recheck-beta(); }
+                }
+            }
+        }
+
+        Crack { }
+
+        if Backend.files-running || Backend.files-failed: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: Backend.play-hint;
+                font-size: 14px;
+                font-weight: 500;
+                color: Backend.files-failed ? Theme.accent : Theme.strong;
+                wrap: word-wrap;
+            }
+            if Backend.files-detail != "": Text {
+                text: Backend.files-detail;
+                font-family: Theme.mono;
+                font-size: 12px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            if Backend.progress >= 0: Rectangle {
+                height: 3px;
+                border-radius: 2px;
+                background: Theme.switch-off;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Backend.progress / 100;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    animate width { duration: 300ms; }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                if Backend.files-running: Button {
+                    text: "Cancel";
+                    clicked => { Backend.cancel-download(); }
+                }
+                if Backend.files-failed: Button {
+                    text: "Try again";
+                    primary: true;
+                    clicked => { Backend.play(); }
+                }
+            }
+        }
+
+        if !Backend.files-running && !Backend.files-failed && Backend.play-hint != "": Text {
+            text: Backend.play-hint;
+            font-size: 14px;
+            color: Theme.strong;
+            wrap: word-wrap;
+        }
+
+        if Backend.safe-mode: HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+            Text {
+                text: "Safe mode: mods off, default graphics.";
+                font-size: 14px;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Turn them back on";
+                enabled: !Backend.running;
+                clicked => { Backend.leave-safe-mode(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 26px;
+            alignment: start;
+            VersionPicker { }
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Backend.status-ok ? Theme.rot : Theme.accent;
+                }
+                Text {
+                    text: Backend.status-line;
+                    font-family: Theme.mono;
+                    font-size: 12px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: root.width - 48px - self.width;
+        width: self.preferred-width;
+        opacity: root.shown;
+        y: root.height - 48px - 24px;
+        height: 24px;
+        spacing: 28px;
+        TextLink {
+            text: "Client log";
+            icon: "M7 3h7l5 5v13H7z M14 3v5h5M10 13h6M10 17h6";
+            clicked => {
+                Backend.refresh-log();
+                Backend.log-open = true;
+            }
+        }
+        TextLink {
+            text: "Game settings";
+            icon: "M4 7h9M17 7h3M4 17h3M11 17h9 M17 7a2 2 0 1 1-4 0a2 2 0 1 1 4 0 M11 17a2 2 0 1 1-4 0a2 2 0 1 1 4 0";
+            clicked => { root.open-settings(); }
+        }
+    }
+}

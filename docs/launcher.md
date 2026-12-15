@@ -1,5 +1,7 @@
 # Launcher foundation
 
+> Since 2026-12-15 the launcher is the Slint binary in `crates/mako-launcher` (section "Slint launcher" at the end). The Tauri launcher, `launcher/`, its self-updater, Packs page and telemetry are removed; the Tauri sections below are history.
+
 ## Goal
 
 Ship a polished first Tauri desktop launcher on the launcher branch, with real client launching and local preferences. Microsoft sign-in, online-mode servers, downloads, updates, mods and cosmetics remain separate milestones.
@@ -688,11 +690,12 @@ Two modules in `mako-launcher-core` replace the Tauri plugins for the later Slin
 - **Dependencies.** `interprocess` (`0BSD OR Apache-2.0`) with its `0BSD` helpers `doctest-file` and `recvmsg`, so `deny.toml` now allows `0BSD`. `semver` for versions.
 - **Tested.** Unit tests in the core crate against a `127.0.0.1` server and temp files. Not tested: a real NSIS install on Windows, a real AppImage self-replace, https against the live feed.
 
-## Slint launcher (in progress): 2026-12-08
+## Slint launcher: 2026-12-08, shipped 2026-12-15
 
-The launcher UI moves from the Tauri webview to [Slint](https://slint.dev) (used under GPL-3.0-only). The new binary is `mako-launcher-slint` in `crates/mako-launcher-slint`; the Tauri launcher stays the shipped launcher until the Slint one reaches parity.
+The launcher UI moves from the Tauri webview to [Slint](https://slint.dev) (used under GPL-3.0-only). It replaced the Tauri launcher on 2026-12-15 and is the `mako-launcher` binary in `crates/mako-launcher`.
 
-- **Shell.** Frameless 1180 x 780 window (minimum 1024 x 640) with the same title bar, brand, top navigation and footer as the web launcher. Pages are empty for now; each page has its own `ui/pages/<page>.slint` and `src/pages/<page>.rs`, so they can be built in parallel. All colours, sizes and fonts are in the `Theme` global in `ui/theme.slint`.
-- **Fonts.** Slint does not read `woff2`, so `launcher/assets/fonts/` also holds `Poppins-Regular.ttf`, `Poppins-SemiBold.ttf` and `Tektur-Variable.ttf` from the upstream Google Fonts repository (OFL).
-- **Run.** `cargo run -p mako-launcher-slint`.
-- **Screenshots.** `mako-launcher-slint --screenshot out.png [--page play|mods|packs|servers|settings] [--size 1180x780]` draws one page headless with the software renderer and saves a PNG. No window and no display are needed. The workflow `launcher-slint-shots.yml` runs it for every page on pull requests that touch `crates/mako-launcher-slint/**` or `launcher/assets/**` and uploads the PNGs as the artifact `launcher-slint-shots`.
+- **Pages.** Play, Mods and Settings in the Rupture look (design canvas: dark red, Cormorant Garamond titles, Inter text, JetBrains Mono labels). There is no Packs page and no Servers page; saved servers only feed the "Start in" setting. Each page has `ui/pages/<page>.slint` and `src/pages/<page>.rs`. Colours and fonts are in the `Theme` global (`ui/theme.slint`); everything the Rust side sets or handles is in the `Backend` global (`ui/backend.slint`).
+- **State.** `src/state.rs` holds the launcher state taken over from the Tauri binary (same config, log and cache folders under `eu.makomc.launcher`). A poll thread builds a snapshot every 400 ms, or at once after an action, and hands it to the UI only when the shown values changed (`src/view.rs`). Actions run on their own threads; the UI thread never waits on disk or network.
+- **Fonts.** Slint does not read `woff2`, so `ui/fonts/` holds static TTF instances of the launcher's variable fonts (see `THIRD_PARTY_NOTICES.md`).
+- **Run.** `cargo run -p mako-launcher`.
+- **Screenshots.** `mako-launcher --screenshot out.png [--page play|mods|settings] [--size 1280x800]` draws one page headless with the software renderer and sample data, and saves a PNG. No window and no display are needed. The workflow `launcher-slint-shots.yml` runs it for every page on pull requests that touch `crates/mako-launcher/**` and uploads the PNGs as the artifact `launcher-slint-shots`.

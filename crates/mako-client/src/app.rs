@@ -395,7 +395,6 @@ pub struct App {
     last_logic: Instant,
     fps_since: Instant,
     frames: u32,
-    session_stats: crate::telemetry::SessionStats,
     error: Option<anyhow::Error>,
     settings: Settings,
     sounds: Sounds,
@@ -420,6 +419,8 @@ pub struct App {
     logic_limiter: FrameLimiter,
     skip_logic: bool,
     window_activity: WindowActivity,
+    /// The monitor's refresh rate in Hz, read once when the window opens; menus run at it.
+    display_hz: Option<u32>,
     background: bool,
     loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
@@ -1366,6 +1367,7 @@ impl App {
         };
         crate::startup::mark("options, waypoints and mods loaded");
         let mut mod_menu = ModMenu::new();
+        mod_menu.set_animated(true);
         let mut importer = Importer::new(
             config_dir(),
             mako_import::Player {
@@ -1444,6 +1446,7 @@ impl App {
                 let mut menu = Menu::new(&options.name);
                 menu.set_direct_address(game_options.last_server.replace('_', ":"));
                 menu.set_safe_mode_notice(crate::safe_mode::active());
+                menu.set_animated(true);
                 menu
             },
             in_game: false,
@@ -1511,7 +1514,6 @@ impl App {
             last_logic: now,
             fps_since: now,
             frames: 0,
-            session_stats: crate::telemetry::SessionStats::default(),
             error: None,
             settings,
             sounds,
@@ -1536,6 +1538,7 @@ impl App {
             logic_limiter: FrameLimiter::default(),
             skip_logic: false,
             window_activity: WindowActivity::default(),
+            display_hz: None,
             background: false,
             loose_ahead: 0.0,
             turn_trace: crate::turn_trace::TurnTrace::from_env(),
@@ -1587,15 +1590,6 @@ impl App {
     }
 
     pub fn finish(self) -> Result<()> {
-        let (width, height) = self.gfx.as_ref().map_or((0, 0), |gfx| gfx.renderer.size());
-        crate::telemetry::clean_exit(
-            &self.session_stats,
-            crate::telemetry::SessionView {
-                render_distance: self.game_options.render_distance,
-                width,
-                height,
-            },
-        );
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -1653,6 +1647,7 @@ impl App {
                 }
             };
             crate::startup::mark("graphics instance and surface created");
+            self.display_hz = refresh_millihertz(&window).map(|mhz| (mhz + 500) / 1000);
             match pollster::block_on(Renderer::connect(
                 &instance,
                 surface,
@@ -1712,7 +1707,7 @@ impl App {
             renderer.track_presents();
         }
         let info = renderer.adapter_info();
-        crate::telemetry::set_gpu(info);
+        crate::crash::set_gpu(info);
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
             info.name,
@@ -8203,7 +8198,6 @@ impl App {
         self.peakstone_page();
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
-        self.session_stats.frame(elapsed, self.in_game);
         self.hud.frames.push(elapsed);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
@@ -9584,8 +9578,6 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Here and not in `redraw`, which stops while a minimized window draws nothing.
-        crate::telemetry::heartbeat(self.in_game);
         if self.options.smoke {
             self.redraw(event_loop);
             return;
@@ -9607,7 +9599,12 @@ impl ApplicationHandler for App {
             None => limit,
         };
         let menu = (!self.in_game || self.mod_menu.is_open()) && self.frame_stats.is_none();
-        let limit = effective_limit(limit, menu, self.window_activity.state().unfocused);
+        let limit = effective_limit(
+            limit,
+            menu,
+            self.window_activity.state().unfocused,
+            self.display_hz,
+        );
         let now = Instant::now();
         if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
             self.window_activity
@@ -9707,7 +9704,6 @@ fn finish_benchmark(
         }
     };
     crate::benchmark::print(&run, path.as_deref());
-    crate::benchmark::upload(&run);
 }
 
 fn clear_weather(weather: &mut WeatherState) {

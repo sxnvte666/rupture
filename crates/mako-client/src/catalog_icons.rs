@@ -53,7 +53,7 @@ impl CatalogIcons {
         let folders = folders.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let http = Http::new(concat!("MakoClient/", env!("MAKO_RELEASE_VERSION"))).ok();
+            let http = Http::new(concat!("MakoClient/", env!("CARGO_PKG_VERSION"))).ok();
             for id in wanted {
                 let image = http
                     .as_ref()

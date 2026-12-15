@@ -10,7 +10,6 @@ pub mod import;
 pub mod keychain;
 pub mod link;
 pub mod mods;
-pub mod packs;
 pub mod peakstone;
 pub mod preferences;
 pub mod process;

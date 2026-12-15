@@ -2,10 +2,10 @@ use std::fmt::Write as _;
 use std::io;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::menu::config_dir;
-use crate::telemetry::{anonymize, cap};
 
 const DIR: &str = "crash-reports";
 const MAX_MESSAGE: usize = 2048;
@@ -16,6 +16,18 @@ const MAX_LOG: usize = 64 * 1024;
 const DEVICE_LOST_EXIT: i32 = 101;
 
 static COUNT: AtomicU32 = AtomicU32::new(0);
+/// The graphics card the game runs on, for the local crash report.
+static GPU: OnceLock<String> = OnceLock::new();
+
+pub fn set_gpu(info: &wgpu::AdapterInfo) {
+    let _ = GPU.set(cap(
+        &format!(
+            "{} ({:?}, driver {} {})",
+            info.name, info.backend, info.driver, info.driver_info
+        ),
+        MAX_GPU,
+    ));
+}
 
 pub struct Report<'a> {
     pub time: &'a str,
@@ -61,11 +73,9 @@ fn device_lost(message: &str) {
 }
 
 fn gpu_summary() -> String {
-    let gpu = crate::telemetry::gpu();
-    if gpu.name.is_empty() {
-        return "not initialised".to_owned();
-    }
-    format!("{} ({}, driver {})", gpu.name, gpu.backend, gpu.driver)
+    GPU.get()
+        .cloned()
+        .unwrap_or_else(|| "not initialised".to_owned())
 }
 
 fn capture(dir: &Path, message: &str, location: &str) {
@@ -95,14 +105,13 @@ fn capture(dir: &Path, message: &str, location: &str) {
         ),
         Err(error) => eprintln!("Rupture crashed. Could not save the report: {error}"),
     }
-    crate::telemetry::record_panic(&message, &location, report.thread, &backtrace);
 }
 
 pub fn render(report: &Report<'_>) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "---- Rupture crash report ----");
     let _ = writeln!(text, "Time: {}", report.time);
-    let _ = writeln!(text, "Client version: {}", env!("MAKO_RELEASE_VERSION"));
+    let _ = writeln!(text, "Client version: {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(text, "Git commit: {}", env!("MAKO_GIT_COMMIT"));
     let _ = writeln!(
         text,
@@ -140,6 +149,36 @@ pub fn write(dir: &Path, name: &str, report: &Report<'_>) -> io::Result<()> {
     std::fs::write(dir.join(name), render(report))
 }
 
+pub fn cap(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+pub fn anonymize(text: &str) -> String {
+    let mut text = mako_auth::redact(text);
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(var).and_then(|home| home.into_string().ok())
+            && home.len() > 3
+        {
+            text = text.replace(&home, "~");
+        }
+    }
+    for var in ["USER", "USERNAME"] {
+        if let Some(user) = std::env::var_os(var).and_then(|user| user.into_string().ok())
+            && user.len() >= 3
+        {
+            text = text.replace(&user, "[user]");
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +193,20 @@ mod tests {
             backtrace: "0: frame",
             log_tail: "[INFO] started",
         }
+    }
+
+    #[test]
+    fn crash_text_loses_the_home_folder_and_user_name() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if home.len() <= 3 {
+            return;
+        }
+        let text = anonymize(&format!(
+            "cannot open {home}/.minecraft access_token=abcdef0123456789"
+        ));
+        assert!(!text.contains(&home), "{text}");
+        assert!(text.contains("~/.minecraft"), "{text}");
+        assert!(!text.contains("abcdef0123456789"), "{text}");
     }
 
     #[test]

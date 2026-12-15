@@ -143,7 +143,7 @@ pub fn load(line: &str, cache: &Path) -> Option<String> {
     fs::create_dir_all(cache).ok()?;
     let client = Client::builder()
         .timeout(TIMEOUT)
-        .user_agent(concat!("MakoLauncher/", env!("MAKO_RELEASE_VERSION")))
+        .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
     let path =

@@ -115,7 +115,6 @@ mod survival;
 mod tab_complete;
 mod table_books;
 mod teardown;
-mod telemetry;
 mod text;
 mod text_field;
 mod tile_view;
@@ -124,6 +123,7 @@ mod tnt_timer;
 mod tooltip;
 mod trade_ui;
 mod turn_trace;
+mod ui_motion;
 mod ui_style;
 mod unicode_font;
 mod v774_chat;
@@ -203,11 +203,10 @@ fn main() -> Result<()> {
             .and_then(|i| args.get(i + 1))
             .map(String::as_str)
     };
-    telemetry::start(telemetry::Consent {
-        analytics: has("--analytics"),
-        crash_reports: !has("--no-crash-reports"),
-        daily_count: has("--daily-count"),
-    });
+    // Older builds kept an install ID and unsent reports here; this build sends nothing, so drop them.
+    if let Some(dir) = menu::config_dir() {
+        let _ = std::fs::remove_dir_all(dir.join("telemetry"));
+    }
     if has("--safe-mode") {
         safe_mode::enter();
     }

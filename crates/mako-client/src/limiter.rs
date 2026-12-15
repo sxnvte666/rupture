@@ -140,15 +140,24 @@ pub fn next_wake(frame: Option<Instant>, logic: Option<Instant>) -> Option<Insta
     }
 }
 
-fn menu_limit(option: Option<u32>) -> u32 {
-    option.map_or(MENU_UNLIMITED_FPS, |fps| fps.max(MENU_MIN_FPS))
+/// An unlimited menu runs at the display's refresh rate: a fixed 120 on a 144 or 165 Hz screen makes frames land
+/// unevenly, so menu animations judder.
+fn menu_limit(option: Option<u32>, display_hz: Option<u32>) -> u32 {
+    option
+        .unwrap_or_else(|| display_hz.unwrap_or(MENU_UNLIMITED_FPS))
+        .max(MENU_MIN_FPS)
 }
 
-pub fn effective_limit(option: Option<u32>, menu: bool, unfocused: bool) -> Option<u32> {
+pub fn effective_limit(
+    option: Option<u32>,
+    menu: bool,
+    unfocused: bool,
+    display_hz: Option<u32>,
+) -> Option<u32> {
     match (menu, unfocused) {
         (false, _) => option,
         (true, true) => Some(MENU_FPS),
-        (true, false) => Some(menu_limit(option)),
+        (true, false) => Some(menu_limit(option, display_hz)),
     }
 }
 
@@ -187,24 +196,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn focused_menus_use_the_setting_with_a_floor_of_sixty_and_a_cap_of_120_when_unlimited() {
-        assert_eq!(menu_limit(None), 120);
-        assert_eq!(menu_limit(Some(10)), 60);
-        assert_eq!(menu_limit(Some(30)), 60);
-        assert_eq!(menu_limit(Some(90)), 90);
-        assert_eq!(menu_limit(Some(240)), 240);
-        assert_eq!(effective_limit(None, true, false), Some(120));
-        assert_eq!(effective_limit(Some(10), true, false), Some(60));
-        assert_eq!(effective_limit(Some(144), true, false), Some(144));
-        assert_eq!(effective_limit(None, false, false), None);
-        assert_eq!(effective_limit(Some(60), false, false), Some(60));
+    fn focused_menus_use_the_setting_or_the_display_rate_with_a_floor_of_sixty() {
+        assert_eq!(menu_limit(None, None), 120);
+        assert_eq!(menu_limit(None, Some(165)), 165);
+        assert_eq!(menu_limit(None, Some(144)), 144);
+        assert_eq!(menu_limit(None, Some(30)), 60);
+        assert_eq!(menu_limit(Some(10), Some(165)), 60);
+        assert_eq!(menu_limit(Some(30), None), 60);
+        assert_eq!(menu_limit(Some(90), Some(165)), 90);
+        assert_eq!(menu_limit(Some(240), None), 240);
+        assert_eq!(effective_limit(None, true, false, None), Some(120));
+        assert_eq!(effective_limit(None, true, false, Some(240)), Some(240));
+        assert_eq!(effective_limit(Some(10), true, false, None), Some(60));
+        assert_eq!(effective_limit(Some(144), true, false, None), Some(144));
+        assert_eq!(effective_limit(None, false, false, Some(144)), None);
+        assert_eq!(effective_limit(Some(60), false, false, None), Some(60));
     }
 
     #[test]
     fn unfocused_menus_stay_at_thirty() {
-        assert_eq!(effective_limit(None, true, true), Some(30));
-        assert_eq!(effective_limit(Some(240), true, true), Some(30));
-        assert_eq!(effective_limit(Some(240), false, true), Some(240));
+        assert_eq!(effective_limit(None, true, true, Some(144)), Some(30));
+        assert_eq!(effective_limit(Some(240), true, true, None), Some(30));
+        assert_eq!(effective_limit(Some(240), false, true, None), Some(240));
     }
 
     const FOCUSED: WindowState = WindowState {

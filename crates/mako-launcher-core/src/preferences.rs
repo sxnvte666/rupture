@@ -54,10 +54,6 @@ pub struct Preferences {
     pub checker: bool,
     pub game_version: String,
     pub enabled_mods: Vec<ModKey>,
-    pub analytics: Option<bool>,
-    pub crash_reports: bool,
-    /// The anonymous daily player count: on unless the player turns it off.
-    pub daily_count: bool,
     pub graphics_api: Option<GraphicsApi>,
     #[serde(alias = "graphics_failures")]
     pub failed_sessions: u8,
@@ -77,9 +73,6 @@ impl Default for Preferences {
             checker: false,
             game_version: versions::DEFAULT.into(),
             enabled_mods: Vec::new(),
-            analytics: None,
-            crash_reports: true,
-            daily_count: true,
             graphics_api: None,
             failed_sessions: 0,
             safe_mode: false,
@@ -438,31 +431,11 @@ mod tests {
     }
 
     #[test]
-    fn privacy_choices_default_to_unasked_and_crash_reports_on() -> Result<()> {
-        let defaults = Preferences::default();
-        assert_eq!(defaults.analytics, None);
-        assert!(defaults.crash_reports);
-        assert!(defaults.daily_count);
-        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
-        assert_eq!(old.analytics, None);
-        assert!(old.crash_reports);
-        assert!(old.daily_count);
-        let directory = std::env::temp_dir().join(format!("mako-privacy-{}", std::process::id()));
-        let path = directory.join("preferences.json");
-        for analytics in [Some(true), Some(false), None] {
-            let preferences = Preferences {
-                analytics,
-                crash_reports: false,
-                daily_count: false,
-                ..Preferences::default()
-            };
-            save(&path, &preferences)?;
-            let loaded = load(&path)?;
-            assert_eq!(loaded.analytics, analytics);
-            assert!(!loaded.crash_reports);
-            assert!(!loaded.daily_count);
-        }
-        fs::remove_dir_all(directory)?;
+    fn old_privacy_choices_still_load() -> Result<()> {
+        let old: Preferences = serde_json::from_str(
+            r#"{"player_name":"Jan1k","analytics":true,"crash_reports":true,"daily_count":true}"#,
+        )?;
+        assert_eq!(old.player_name, "Jan1k");
         Ok(())
     }
 

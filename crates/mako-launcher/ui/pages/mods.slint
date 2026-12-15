@@ -1,0 +1,207 @@
+import { Theme } from "../theme.slint";
+import { Backend, ModRow } from "../backend.slint";
+import { Button, Help, Hero, Icon, Label, SideItem } from "../widgets.slint";
+
+component SearchField inherits Rectangle {
+    height: 44px;
+    Icon {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        d: "M11 18a7 7 0 1 1 0-14a7 7 0 1 1 0 14z M20 20l-4-4";
+    }
+    input := TextInput {
+        x: 30px;
+        width: parent.width - 30px;
+        text <=> Backend.mod-query;
+        font-size: 15px;
+        color: Theme.strong;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: "Search mods";
+        edited => { Backend.filter-mods(); }
+    }
+    if input.text == "": Text {
+        x: 30px;
+        text: "Search mods";
+        font-size: 15px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: input.has-focus ? Theme.accent : Theme.edge-strong;
+    }
+}
+
+component ModLine inherits Rectangle {
+    in property <ModRow> item;
+    height: 72px;
+
+    HorizontalLayout {
+        spacing: 18px;
+        alignment: stretch;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            clip: true;
+            background: #eb455221;
+            if root.item.has-icon: Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.icon;
+                image-rendering: pixelated;
+            }
+            if !root.item.has-icon: Text {
+                text: root.item.initial;
+                font-family: Theme.grotesk;
+                font-weight: 700;
+                font-size: 17px;
+                color: Theme.accent;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.item.name;
+                font-family: Theme.grotesk;
+                font-weight: 600;
+                font-size: 17px;
+                color: Theme.strong;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.summary;
+                font-size: 13px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+            if root.item.state != "": Text {
+                text: root.item.state;
+                font-family: Theme.mono;
+                font-size: 11px;
+                color: Theme.muted;
+            }
+        }
+        Text {
+            width: 110px;
+            text: root.item.tags;
+            font-family: Theme.mono;
+            font-weight: 500;
+            font-size: 11px;
+            letter-spacing: 1.3px;
+            color: Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Button {
+            y: (parent.height - self.height) / 2;
+            width: 112px;
+            text: Backend.mod-busy == root.item.id ? "Working…"
+                : root.item.action == "install" ? "Install"
+                : root.item.action == "update" ? "Update"
+                : root.item.action == "remove" ? "Remove"
+                : "Not for " + Backend.version-id;
+            primary: root.item.action == "install" || root.item.action == "update";
+            enabled: root.item.action != "none" && Backend.mod-busy == "";
+            clicked => { Backend.mod-action(root.item.id, root.item.action, root.item.local); }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.edge;
+    }
+}
+
+export component ModsPage inherits Rectangle {
+    init => {
+        self.shown = 1;
+        Backend.load-mods();
+    }
+    // The page fades in and slides a little from the right when it opens.
+    property <float> shown: 0;
+    animate shown { duration: 380ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    opacity: self.shown;
+
+    VerticalLayout {
+        x: 72px;
+        y: 132px;
+        width: 300px;
+        alignment: start;
+        Label { text: "RUPTURE " + Backend.version-id; }
+        Hero {
+            text: "Mods";
+            font-size: clamp(root.height * 0.11, 70px, 101px);
+        }
+        Rectangle { height: 34px; }
+        SearchField { }
+        Rectangle { height: 28px; }
+        VerticalLayout {
+            spacing: 2px;
+            accessible-role: tab-list;
+            accessible-label: "Mods sections";
+            SideItem {
+                text: "All";
+                active: Backend.mod-filter == "all";
+                clicked => {
+                    Backend.mod-filter = "all";
+                    Backend.filter-mods();
+                }
+            }
+            SideItem {
+                text: "Installed";
+                active: Backend.mod-filter == "installed";
+                clicked => {
+                    Backend.mod-filter = "installed";
+                    Backend.filter-mods();
+                }
+            }
+            for category in Backend.mod-categories: SideItem {
+                text: category;
+                active: Backend.mod-filter == category;
+                clicked => {
+                    Backend.mod-filter = category;
+                    Backend.filter-mods();
+                }
+            }
+        }
+        Rectangle { height: 28px; }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Add your own mod";
+                clicked => { Backend.add-own-mod(); }
+            }
+        }
+    }
+
+    Rectangle {
+        x: 428px;
+        y: 132px;
+        width: 1px;
+        height: min(520px, root.height - 200px);
+        background: Theme.edge;
+    }
+
+    Flickable {
+        x: 480px + (1 - root.shown) * 24px;
+        y: 132px;
+        width: min(888px, root.width - 480px - 72px);
+        height: root.height - 132px - 56px;
+        content-height: list.preferred-height;
+
+        list := VerticalLayout {
+            alignment: start;
+            if Backend.mods-loading: Help { text: "Loading mods…"; }
+            if Backend.mods-note != "": Help { text: Backend.mods-note; }
+            for item in Backend.mods: ModLine { item: item; }
+        }
+    }
+}

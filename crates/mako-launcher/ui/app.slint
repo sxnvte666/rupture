@@ -1,0 +1,718 @@
+import { Theme } from "theme.slint";
+import { Backend, Choice, VersionRow, AccountRow, ModRow, ImportRow } from "backend.slint";
+import { Body, Button, Dialog, Drop, Help, Icon } from "widgets.slint";
+import { PlayPage } from "pages/play.slint";
+import { ModsPage } from "pages/mods.slint";
+import { SettingsPage } from "pages/settings.slint";
+
+export { Theme, Backend, Choice, VersionRow, AccountRow, ModRow, ImportRow }
+
+export enum Page { play, mods, settings }
+
+component Brand inherits Rectangle {
+    callback clicked;
+    width: row.preferred-width;
+    accessible-role: button;
+    accessible-label: "Rupture home";
+    accessible-action-default => { root.clicked(); }
+
+    row := HorizontalLayout {
+        spacing: 12px;
+        Path {
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 30px;
+            viewbox-width: 32;
+            viewbox-height: 32;
+            commands: "M16 1 19.5 10 15 14 20 19.5 16 31 12.5 20 17 15 12 10z";
+            fill: Theme.accent;
+        }
+        Text {
+            text: "RUPTURE";
+            font-family: Theme.grotesk;
+            font-weight: 700;
+            font-size: 14px;
+            letter-spacing: 3.6px;
+            color: Theme.strong;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    width: text.preferred-width + 36px;
+    height: 48px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    text := Text {
+        y: 10px;
+        text: root.label;
+        font-family: Theme.mono;
+        font-weight: 500;
+        font-size: 12.5px;
+        letter-spacing: 3px;
+        color: root.active ? Theme.strong : Theme.muted;
+        animate color { duration: Theme.fast; }
+    }
+
+    // The drop falls into place under the active tab.
+    Drop {
+        y: root.active ? 31px : 24px;
+        opacity: root.active ? 1 : 0;
+        animate y { duration: 320ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate opacity { duration: 200ms; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component WindowButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        width: 15px;
+        height: 15px;
+        d: root.icon;
+        tint: touch.has-hover ? Theme.strong : Theme.muted;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Head inherits Rectangle {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    clip: true;
+    background: Theme.raised;
+    if Backend.has-head: Image {
+        width: 100%;
+        height: 100%;
+        source: Backend.account-head;
+        image-rendering: pixelated;
+    }
+}
+
+component MenuEntry inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 36px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: 12px;
+        text: root.text;
+        font-size: 14px;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component AccountButton inherits Rectangle {
+    callback open-settings;
+    height: 40px;
+    width: row.preferred-width + 16px;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: Backend.phase == "signed_in" ? "Account: " + Backend.account-label : "Sign in";
+    accessible-action-default => { root.activate(); }
+
+    row := HorizontalLayout {
+        x: 6px;
+        spacing: 10px;
+        Head { y: (parent.height - self.height) / 2; }
+        Text {
+            text: Backend.account-label;
+            font-size: 14px;
+            font-weight: 500;
+            color: Theme.strong;
+            vertical-alignment: center;
+        }
+        if Backend.accounts.length > 0: Icon {
+            y: (parent.height - self.height) / 2;
+            d: "m6 9 6 6 6-6";
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+
+    function activate() {
+        if Backend.accounts.length > 0 {
+            menu.show();
+        } else if Backend.offline-only {
+            root.open-settings();
+        } else {
+            Backend.sign-in-open = true;
+            if Backend.phase == "signed_out" || Backend.phase == "failed" {
+                Backend.sign-in(false);
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.width - 260px;
+        y: root.height + 6px;
+        width: 260px;
+        height: items.preferred-height;
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.edge-strong;
+            items := VerticalLayout {
+                padding: 6px;
+                for account in Backend.accounts: Rectangle {
+                    height: 38px;
+                    border-radius: 10px;
+                    background: pick.has-hover ? Theme.hover : transparent;
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { if !account.active { Backend.switch-account(account.uuid); } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 4px;
+                        spacing: 8px;
+                        if account.active: Drop { y: (parent.height - self.height) / 2; }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: account.name;
+                            font-size: 14px;
+                            font-weight: account.active ? 600 : 400;
+                            color: account.active ? Theme.strong : Theme.text;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            y: 4px;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: remove.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Remove " + account.name;
+                            accessible-action-default => { Backend.remove-account(account.uuid); }
+                            Icon { d: "M6 6l12 12M18 6 6 18"; width: 13px; height: 13px; }
+                            remove := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Backend.remove-account(account.uuid); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.edge; }
+                MenuEntry {
+                    text: "Add account";
+                    clicked => {
+                        Backend.sign-in-open = true;
+                        Backend.sign-in(false);
+                    }
+                }
+                MenuEntry {
+                    text: "Sign out";
+                    clicked => { Backend.sign-out(); }
+                }
+            }
+        }
+    }
+}
+
+component SignInDialog inherits Dialog {
+    title: "Sign in";
+    close => {
+        if Backend.phase == "waiting" || Backend.phase == "browser" {
+            Backend.cancel-sign-in();
+        }
+        Backend.sign-in-open = false;
+    }
+
+    Body {
+        text: Backend.phase == "browser" ? "Finish signing in in your browser, then come back here."
+            : Backend.phase == "waiting" ? "Open " + Backend.verification-uri + " and enter this code:"
+            : Backend.phase == "starting" || Backend.phase == "checking" ? "Signing in…"
+            : "Playing needs a Microsoft account that owns Minecraft: Java Edition.";
+    }
+    if Backend.phase == "waiting": TextInput {
+        text: Backend.user-code;
+        read-only: true;
+        font-family: Theme.mono;
+        font-weight: 500;
+        font-size: 30px;
+        letter-spacing: 4px;
+        color: Theme.strong;
+        horizontal-alignment: center;
+        accessible-label: "Sign-in code";
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        if Backend.phase == "waiting" || Backend.phase == "browser": Button {
+            text: "Cancel";
+            clicked => { Backend.cancel-sign-in(); }
+        }
+        if Backend.phase == "signed_out" || Backend.phase == "failed": Button {
+            text: "Use a code instead";
+            clicked => { Backend.sign-in(true); }
+        }
+        if Backend.phase == "signed_out" || Backend.phase == "failed": Button {
+            text: "Sign in with Microsoft";
+            primary: true;
+            clicked => { Backend.sign-in(false); }
+        }
+    }
+}
+
+component LogDialog inherits Dialog {
+    title: "Client log";
+    card-width: min(900px, self.width - 80px);
+    close => { Backend.log-open = false; }
+    Help { text: "Live output of the game, the latest 16 KB. Stored on this device."; }
+    Rectangle {
+        height: min(440px, root.height - 260px);
+        border-radius: 12px;
+        background: Theme.bg;
+        clip: true;
+        Flickable {
+            content-height: log.preferred-height + 24px;
+            content-y: min(0px, self.height - self.content-height);
+            log := TextInput {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                text: Backend.log-text;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                font-family: Theme.mono;
+                font-size: 12px;
+                color: Theme.text;
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "Refresh log";
+            clicked => { Backend.refresh-log(); }
+        }
+    }
+}
+
+component CrashDialog inherits Dialog {
+    title: "The game crashed";
+    close => { Backend.crash-open = false; }
+    Body {
+        text: "Rupture stopped because of an error. A crash report was saved on this device. Tokens and server addresses are removed from it. Nothing was sent.";
+    }
+    Help { text: Backend.crash-name; }
+    if Backend.crash-status != "": Help { text: Backend.crash-status; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button {
+            text: "Open report";
+            clicked => { Backend.open-crash(); }
+        }
+        Button {
+            text: "Copy report";
+            primary: true;
+            clicked => { Backend.copy-crash(); }
+        }
+    }
+}
+
+component ModeOption inherits Rectangle {
+    in property <string> value;
+    in property <string> title;
+    in property <string> help;
+    in-out property <string> selected;
+    height: column.preferred-height + 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.selected == root.value ? Theme.blood : Theme.edge;
+    background: root.selected == root.value ? #b3121f1f : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-checked: root.selected == root.value;
+    accessible-action-default => { root.selected = root.value; }
+    column := VerticalLayout {
+        x: 14px;
+        y: 12px;
+        width: parent.width - 28px;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-size: 14.5px;
+            font-weight: 600;
+            color: Theme.strong;
+        }
+        Help { text: root.help; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.selected = root.value; }
+    }
+}
+
+component QuickSetupDialog inherits Dialog {
+    property <string> mode: Backend.quick-mode;
+    title: "Optimize for your PC";
+    closable: Backend.quick-state != "running";
+    close => { Backend.quick-open = false; }
+
+    if Backend.quick-state != "running" && Backend.quick-state != "done": VerticalLayout {
+        spacing: 10px;
+        Body {
+            text: Backend.quick-state == "failed" ? Backend.quick-step
+                : "Rupture tests each graphics API in a full-screen game window and applies the best settings for the mode. It takes about 30 seconds. Close other programs first and do not touch the keyboard or mouse. Press Esc to cancel.";
+            color: Backend.quick-state == "failed" ? Theme.accent : Theme.text;
+        }
+        if Backend.on-battery: Body {
+            text: "Your laptop is on battery. Plug in the charger first, or the results will be too low.";
+            color: Theme.accent;
+        }
+        ModeOption {
+            value: "max";
+            title: "Max performance";
+            help: "The highest FPS. Picks the fastest graphics API and light video settings that stay playable.";
+            selected <=> root.mode;
+        }
+        ModeOption {
+            value: "balanced";
+            title: "Balanced";
+            help: "The best-looking settings that stay smooth on your monitor.";
+            selected <=> root.mode;
+        }
+        ModeOption {
+            value: "power_saver";
+            title: "Power saver";
+            help: "Caps FPS at your monitor refresh rate and uses light settings. Less heat and battery use.";
+            selected <=> root.mode;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: "Later";
+                clicked => { Backend.quick-open = false; }
+            }
+            Button {
+                text: Backend.quick-state == "failed" ? "Try again" : "Start";
+                primary: true;
+                clicked => { Backend.quick-start(root.mode); }
+            }
+        }
+    }
+
+    if Backend.quick-state == "running": VerticalLayout {
+        spacing: 12px;
+        Body { text: Backend.quick-step; }
+        Rectangle {
+            height: 3px;
+            border-radius: 2px;
+            background: Theme.switch-off;
+            Rectangle {
+                x: 0;
+                width: parent.width * Backend.quick-done;
+                border-radius: 2px;
+                background: Theme.accent;
+                animate width { duration: 300ms; }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                text: "Cancel";
+                clicked => { Backend.quick-cancel(); }
+            }
+        }
+    }
+
+    if Backend.quick-state == "done": VerticalLayout {
+        spacing: 10px;
+        for line in Backend.quick-results: Text {
+            text: line;
+            font-family: Theme.mono;
+            font-size: 12.5px;
+            color: Theme.text;
+        }
+        Body {
+            text: Backend.quick-choice;
+            color: Theme.strong;
+        }
+        Help { text: "Measured full screen in a heavy forest world. Other programs and a hot laptop lower the FPS."; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if Backend.quick-can-undo: Button {
+                text: "Undo";
+                clicked => { Backend.quick-undo(); }
+            }
+            Button {
+                text: "Done";
+                primary: true;
+                clicked => { Backend.quick-open = false; }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <bool> blurred-scene: root.page != Page.play;
+    in-out property <Page> page: Page.play;
+
+    title: "Rupture";
+    icon: @image-url("assets/mark.svg");
+    no-frame: true;
+    resize-border-width: 6px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 1024px;
+    min-height: 640px;
+    background: Theme.bg;
+    default-font-family: Theme.sans;
+    default-font-size: 14px;
+    default-font-weight: 400;
+
+    // Scene: one static picture under everything; the pages float on it. Its bottom edge stays on the window edge.
+    // Leaving Play crossfades to the soft copy and a darker veil instead of cutting.
+    property <float> veiled: root.blurred-scene ? 1 : 0;
+    animate veiled { duration: 420ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+
+    Image {
+        width: max(root.width, root.height * 1.6);
+        height: self.width / 1.6;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height;
+        source: @image-url("assets/scene.svg");
+    }
+    Image {
+        width: max(root.width, root.height * 1.6);
+        height: self.width / 1.6;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height;
+        source: @image-url("assets/scene-soft.svg");
+        opacity: root.veiled;
+    }
+
+    Rectangle {
+        background: @linear-gradient(90deg, #0a0506d1 0%, #0a050666 44%, #0a050600 72%);
+        opacity: 1 - root.veiled;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #0a0506bf 0%, #0a050600 19%, #0a050600 62%, #0a050699 100%);
+        opacity: 1 - root.veiled;
+    }
+    Rectangle {
+        background: @linear-gradient(90deg, #0a0506db 0%, #0a0506bd 100%);
+        opacity: root.veiled;
+    }
+    Rectangle {
+        background: @radial-gradient(circle, #00000000 55%, #0000008c 100%);
+    }
+
+    if root.page == Page.play: PlayPage {
+        open-settings => { root.page = Page.settings; }
+    }
+    if root.page == Page.mods: ModsPage { }
+    if root.page == Page.settings: SettingsPage {
+        init => { Backend.settings-opened(); }
+    }
+
+    header := Rectangle {
+        y: 0;
+        height: 76px;
+
+        WindowMoveArea {
+            TouchArea {
+                double-clicked => { root.maximized = !root.maximized; }
+            }
+        }
+
+        Brand {
+            x: 40px;
+            height: parent.height;
+            clicked => { root.page = Page.play; }
+        }
+
+        HorizontalLayout {
+            x: (root.width - self.width) / 2;
+            width: self.preferred-width;
+            y: 14px;
+            height: 48px;
+            spacing: 10px;
+            accessible-role: tab-list;
+            accessible-label: "Main";
+            NavItem {
+                label: "PLAY";
+                active: root.page == Page.play;
+                clicked => { root.page = Page.play; }
+            }
+            NavItem {
+                label: "MODS";
+                active: root.page == Page.mods;
+                clicked => { root.page = Page.mods; }
+            }
+            NavItem {
+                label: "SETTINGS";
+                active: root.page == Page.settings;
+                clicked => { root.page = Page.settings; }
+            }
+        }
+
+        HorizontalLayout {
+            x: root.width - 18px - self.width;
+            width: self.preferred-width;
+            height: parent.height;
+            spacing: 14px;
+            alignment: end;
+            if Backend.badge != "": Text {
+                text: Backend.badge;
+                font-family: Theme.mono;
+                font-weight: 500;
+                font-size: 10.5px;
+                letter-spacing: 1.5px;
+                color: Theme.accent;
+                vertical-alignment: center;
+            }
+            if Backend.account-visible: AccountButton {
+                y: (parent.height - self.height) / 2;
+                open-settings => { root.page = Page.settings; }
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 1px;
+                height: 18px;
+                background: Theme.edge-strong;
+            }
+            HorizontalLayout {
+                y: (parent.height - 30px) / 2;
+                height: 30px;
+                spacing: 2px;
+                WindowButton {
+                    label: "Minimise";
+                    icon: "M6 12h12";
+                    clicked => { root.minimized = true; }
+                }
+                WindowButton {
+                    label: "Maximise";
+                    icon: "M8 6.5h8a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 16V8A1.5 1.5 0 0 1 8 6.5z";
+                    clicked => { root.maximized = !root.maximized; }
+                }
+                WindowButton {
+                    label: "Close";
+                    icon: "M6 6l12 12M18 6 6 18";
+                    clicked => { Backend.quit(); }
+                }
+            }
+        }
+    }
+
+    Text {
+        x: root.width - 48px - self.width;
+        y: root.height - 18px - self.height;
+        text: "Not affiliated with Mojang or Microsoft.";
+        font-family: Theme.mono;
+        font-size: 11.5px;
+        color: Theme.muted;
+    }
+
+    if Backend.notice != "": Rectangle {
+        property <float> shown: 0;
+        init => { self.shown = 1; }
+        animate shown { duration: 260ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+        opacity: self.shown;
+        x: (root.width - self.width) / 2;
+        y: 84px - (1 - self.shown) * 12px;
+        width: min(640px, root.width - 160px);
+        height: toast.preferred-height;
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Backend.notice-error ? #eb455266 : Theme.edge-strong;
+        toast := HorizontalLayout {
+            padding: 14px;
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                text: Backend.notice;
+                font-size: 13.5px;
+                color: Backend.notice-error ? Theme.strong : Theme.text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 8px;
+                background: dismiss.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Dismiss";
+                accessible-action-default => { Backend.dismiss-notice(); }
+                Icon { d: "M6 6l12 12M18 6 6 18"; width: 13px; height: 13px; }
+                dismiss := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Backend.dismiss-notice(); }
+                }
+            }
+        }
+    }
+
+    if Backend.sign-in-open: SignInDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if Backend.log-open: LogDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if Backend.crash-open: CrashDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if Backend.quick-open: QuickSetupDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.edge;
+    }
+}

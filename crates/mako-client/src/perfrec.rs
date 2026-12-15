@@ -339,7 +339,7 @@ fn write_start(out: &mut String, gpu: &GpuInfo) {
     let _ = write!(
         out,
         "{{\"kind\":\"start\",\"client\":\"{}\",\"os\":\"{}\",\"stages\":[",
-        env!("MAKO_RELEASE_VERSION"),
+        env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
     );
     for index in 0..STAGES {

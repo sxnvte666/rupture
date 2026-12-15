@@ -6,7 +6,7 @@ use base64::Engine;
 use mako_peakstone::http::{Http, base_urls};
 use mako_peakstone::mods::{self, Catalog, Folders, image_mime};
 
-const USER_AGENT: &str = concat!("MakoLauncher/", env!("MAKO_RELEASE_VERSION"));
+const USER_AGENT: &str = concat!("MakoLauncher/", env!("CARGO_PKG_VERSION"));
 
 pub fn folders() -> Result<Folders> {
     let root = mako_mods::config_dir().context("Could not find the Mako config folder.")?;

@@ -5,7 +5,7 @@ A proposal. It will change once we write code.
 ## Overview
 
 ```
-launcher (Tauri)
+launcher (Slint)
    account, updates, version picker, mod store, friends
    |
    | starts
@@ -53,9 +53,8 @@ One Cargo workspace. One job per crate.
 | `mako-client` | Main binary: window, input, game loop. Ties everything together. |
 | `mako-peakstone` | Peakstone contract v1 for the launcher and the game ([peakstone-api.md](peakstone-api.md)), without Tauri; the HTTP client is behind the `http` feature: parses `snapshot.json` (bad entries dropped, unknown fields ignored), syncs it with the ETag and keeps the last good copy for offline use (never rolls back to an older cursor), verifies a package (size, sha256, minisign signature of a compiled-in Peakstone key, zip limits, manifest against the catalog) and stores it as `<root>/<game version>/<id>/<version>.mpk`. Parses `mako://install/<id>@<version>`. `TRUSTED_KEYS` holds Peakstone's public key `ps1` (created 2026-11-27); its secret key lives only on the founder's Proxmox host. `mods` is what the launcher's Mods page and the game's Peakstone menu share: the catalog as the player sees it (built-in projects hidden), install and remove, the player's own `.mpk` packages (`verify_local`: same zip, entry and permission rules, no signature) under `<config>/peakstone/local`, and the `add` folder whose packages are added on Reload. |
 | `peakstone-host` | Copy of the open Peakstone host library (MIT OR Apache-2.0, `standard/host/peakstone-host` in the Peakstone repository, copied unchanged; the source commit is in its `Cargo.toml`). Runs `peakstone:mods@1.0.0` WebAssembly mods with wasmi: load-time rule checks, only the declared permissions linked, fuel, memory and draw limits. The game's side is `mako-client/src/peakstone_mods.rs`: it loads the installed packages when the player joins a world, runs `init`, `tick` (20 per second) and `render`, draws each mod's area where the player placed it in the HUD editor (drag, resize, scroll to scale, right click to reset; placements are saved in the mod profile under `peakstone_hud`) or else stacked down the right edge, passes keys, clicks, armour, effects, position (hidden under reduced debug info), facing, health, food, experience, the held item and item counts (hotbar and main inventory), keeps each mod's settings in `<config>/peakstone/settings/<id>.json`, fires each key bind a mod registered on the button the player chose (Right Shift → Peakstone lists the binds under their mod; click a key to change it, Esc cancels, Backspace clears; changed buttons are saved in `<config>/peakstone/settings/binds.json`, otherwise the mod's default applies), and lets a server turn a mod off with the id `peakstone:<id>`. Right Shift → Peakstone lists them with on/off, Remove, Reload and the catalog (search, install) loaded on a background thread. |
-| `mako-launcher-core` | Launcher backend without a UI toolkit: accounts and keychain, beta check, import, client process runner, download and delta updates, update state machine, `update_feed` (own replacement for the Tauri updater plugin: feed, signature check, NSIS and AppImage install), `single_instance` (local socket check), preferences, mods, packs, servers, Quick setup. Window and update-plugin hooks are traits and callbacks the UI crate implements. |
-| `mako-launcher` | Tauri UI on top of `mako-launcher-core`: command handlers, window control and the Tauri updater plugin glue. |
-| `mako-launcher-slint` | Slint launcher in progress (binary `mako-launcher-slint`): frameless window, title bar, top navigation, footer, one `.slint` file and one Rust module per page, and a headless `--screenshot` mode. Replaces the Tauri launcher step by step ([plan](plans/2026-12-08-slint-launcher.md)). |
+| `mako-launcher-core` | Launcher backend without a UI toolkit: accounts and keychain, beta check, import, client process runner, game file downloads, `single_instance` (local socket check), preferences, mods, servers, Quick setup. Window hooks are a trait the UI crate implements. It sends nothing to Mako's telemetry or bench servers. |
+| `mako-launcher` | The launcher binary: Slint UI (femtovg GPU renderer, software fallback) over `mako-launcher-core`. Play, Mods and Settings pages, one `.slint` file and one Rust module per page, a poll thread that pushes only changed values to the UI, and a headless `--screenshot` mode. See [launcher.md](launcher.md). |
 | `mako-backend` | Our server. |
 | `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
 | `mako-bench` | Performance benchmarks. |
@@ -64,13 +63,13 @@ One Cargo workspace. One job per crate.
 
 ## Launcher foundation
 
-`crates/mako-launcher` contains the Tauri 2 binary and command handlers; the backend lives in `crates/mako-launcher-core`. `launcher/` contains its embedded HTML, CSS, JavaScript, local fonts and original artwork. No frontend build step or network access is needed for the launcher UI.
+`crates/mako-launcher` contains the Slint binary; its UI is in `crates/mako-launcher/ui/` and is compiled into the executable. The backend lives in `crates/mako-launcher-core`. There is no web view and no self-updater.
 
 The launcher starts the sibling `mako-client` executable directly, with validated arguments; the game always opens at its own main menu and has its own server list. Game versions (`versions.rs`, a `GameVersion` list with id, name, protocol and an available flag) and mods (`mods.rs`, a `Mod` list with id, name, category, source and an available flag) are data in Rust that the UI renders. The chosen version is saved and passed as `--game-version`; only available versions pass validation. Enabled mods are saved as source plus id and must name an available mod, so none can be enabled yet. A Rust-owned child-process handle prevents duplicate launches within the launcher, tracks exit status and supports stopping a session. Closing the launcher leaves the client running. Safe mode: the launcher counts failed client runs in a row (`failed_sessions`); the second one sets `safe_mode`, and the next start passes `--safe-mode`. The client module `safe_mode.rs` then keeps all mods off and graphics at default in memory, redirects option saves to `options-safe-mode.txt` and shows a notice on the title screen. Nothing on disk is deleted; the player turns it off in the launcher.
 
 Preferences are validated and atomically replaced in the per-user application config directory. Only the main local window has permission to read launcher state, save preferences, launch/stop the client and read a bounded tail of the client log. The window is frameless with our own title bar, so it may also drag, minimize, maximize and close itself. There is no general shell, filesystem or remote command access.
 
-Signed updates use `tauri-plugin-updater` (module `update.rs`; see [Updates](launcher.md#updates-2026-11-10)). The update request is made in Rust, so the webview CSP stays closed to the network; the webview only gets two small commands of our own (`check_for_updates`, `install_update`), never the plugin's permissions. Microsoft sign-in, downloads, mods and cosmetics are later milestones. See [launcher instructions](../launcher/README.md) and [implementation plan](launcher.md).
+Microsoft sign-in and game file downloads run on worker threads; the UI thread never waits on disk or network.
 
 ## Existing open-source libraries
 
@@ -88,7 +87,7 @@ We do not rewrite what exists. Licenses must allow closed source (MIT, Apache, Z
 | Audio | `kira` | Apache-2.0 |
 | Token storage | `keyring` | Apache-2.0 |
 | Mod sandbox | `wasmtime` | Apache-2.0 |
-| Launcher | `tauri` | Apache-2.0 / MIT |
+| Launcher | `slint` | GPL-3.0-only (one of its licence options) |
 | Backend web | `axum` | MIT |
 | Database | `sqlx` + PostgreSQL | Apache-2.0 / MIT |
 
@@ -243,7 +242,6 @@ Real chunks cannot reach a render distance of 10,000 chunks, so singleplayer can
 mako-client/
   Cargo.toml          workspace
   crates/             all crates
-  launcher/           Tauri (Rust + web UI)
   backend/
   web/                website
   docs/               these docs

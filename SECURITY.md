@@ -27,7 +27,7 @@ We aim to answer within a few days and keep you updated until it is fixed.
 - `mako-client` and `mako-launcher` (all platforms), including sign-in and the system keychain.
 - Update packages and their signatures (`updates.makoclient.com`).
 - The Peakstone mod sandbox: a mod doing anything outside the permissions it asked for.
-- `makoclient.com`, `account.makoclient.com`, `telemetry.makoclient.com`, `bench.makoclient.com`.
+- `makoclient.com`, `account.makoclient.com`.
 
 ## Out of scope
 
